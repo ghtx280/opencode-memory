@@ -181,3 +181,101 @@ await ctx.session.hook("experimental.idle", (event) => {
 bun build src/index.ts --target=bun --outfile=/tmp/opencode/out.js   # ловить синтаксичні помилки
 cd /tmp/opencode/spike-project && opencode run "hi" --standalone
 ```
+
+---
+
+## 11. Десктоп, TUI і «два сервери» — що фактично відбувається
+
+Перевірено на машині розробника (Fedora 43, OpenCode Desktop 2.3.0 + OpenCode CLI).
+
+### 11.1 Процеси **[V]**
+
+```
+/opt/OpenCode/ai.opencode                                   ← Electron- застосунок (main/renderer)
+/home/anton/.config/ai.opencode.desktop/cli/2.3.0-x64/opencode-cli serve --service
+                                                            ← PID 1321585, слухає 127.0.0.1:49374
+/home/anton/.opencode/bin/opencode                          ← CLI 1.19.5 (лінія V1), окрема програма
+```
+
+Десктоп — це Electron-застосунок, який **сам запускає власний CLI** (`opencode-cli serve --service`)
+як приватний «sidecar». Реєстрація сервісу — `~/.config/opencode/service.json` (пароль + маршрут).
+
+### 11.2 Спільні ресурси **[V]**
+
+Десктопний sidecar і CLI **використовують той самий стан**:
+
+| Ресурс | Шлях | Спільний? |
+| --- | --- | --- |
+| База сесій/кредів | `~/.local/share/opencode/opencode.db` | ✅ (відкритий fd sidecar'а) |
+| Лог сервера | `~/.local/share/opencode/log/opencode.log` | ✅ |
+| Глобальний конфіг | `~/.config/opencode/opencode.json(c)` | ✅ |
+| Legacy auth | `~/.local/share/opencode/auth.json` | ✅ (але це V1-сховище) |
+| Кредіал-сток V2 | таблиця credentials у `opencode.db` | ✅ |
+
+### 11.3 «Два сервери» — в чому плутанина **[V]**
+
+Насправді сервер **один**: десктопний sidecar є тим самим фоновим сервісом, до якого підключається CLI.
+
+```bash
+$ opencode service status          # V2 CLI
+http://127.0.0.1:49374
+
+$ opencode api get /api/info
+{"version":"2.3.0","pid":1321585, ...}   # pid 1321585 = opencode-cli від десктопу
+```
+
+Плутанину створює **старий CLI у терміналі**: `~/.opencode/bin/opencode` — це версія **1.19.5 (V1)**,
+зовсім інша програма (немає команд `service`/`api`, плагіни через `@opencode-ai/plugin@1.x`,
+Legacy `auth.json`). Вона не знає про V2-реєстрацію сервісу, тому піднімає власний V1-сервер
+зі своїм набором ключів — звідди й «ключі не дістати».
+
+**Виправлення (зроблено 2026-11-18):**
+
+```bash
+bun install -g --trust @opencode/cli@2.3.2     # → ~/.bun/bin/opencode (2.3.2)
+```
+
+`~/.bun/bin` стоїть у PATH **раніше** `~/.opencode/bin`, тому тепер:
+
+```bash
+$ which opencode      → /home/anton/.bun/bin/opencode
+$ opencode --version  → opencode v2.3.2
+$ opencode service status → http://127.0.0.1:49374   (те саме, що в десктопі)
+```
+
+Старий V1-бінарник залишено як запасний варіант (`~/.opencode/bin/opencode`), видалити можна окремо.
+
+### 11.4 Ключі **[V]**
+
+- V2 зберігає кредіали в `opencode.db` (інтеграції). Робочий ключ OpenRouter:
+  `cred_19e024767001hf16nlMhCNUVj7` («OpenRouter»), читається будь-яким сервером через
+  `ctx.integration.connection.active("openrouter")` → `resolve(connection)` → `{ type, key }`.
+- У legacy `auth.json` лежить **застарілий** ключ (`sk-or-v1-353…`), який дає
+  `401 {"error":{"message":"User not found."}}`. Це не проблема доступу, а просто дубль.
+  Чистка: `opencode auth list` → `opencode auth logout openrouter` (за бажанням).
+
+### 11.5 Як плагін потрапляє в десктоп **[D]**
+
+- Десктоп завантажує GUI-частини плагінів **зі свого сервера**, а той читає плагіни з
+  `opencode.json(c)` (глобального і проєктних). TUI читає свої TUI-частини з `cli.json`.
+- Отже: **серверна частина** плагіна, вказана в глобальному `~/.config/opencode/opencode.json(c)`,
+  працює і в десктопі, і в терміналі — бо це той самий сервер.
+- **GUI-частина** (`./gui-experimental`) потрібна лише для нативного UI в десктопі.
+
+### 11.6 Можливості GUI-частини (десктоп) **[D]**
+
+- `Panel` — вкладка в бічній панелі сесії (список/пошук пам'яті, статистика, видалення).
+- `Command` — команда в палітрі + слэш-команда (`slash: { name, arguments: true }`).
+- `Settings` — сторінка налаштувань плагіна; `MenuItem` (`session.panel`, `server.add`, `server.row`).
+- `Store.global` / `Store.session` — стан, що зберігається в БД застосунку.
+- `main(ctx)` — код у Electron main-процесі (Node-вбудовані модулі, `electron`).
+- Зв'язок GUI ↔ сервер: RPC-частина пакета (`./rpc`, `Rpc.define`) + `ctx.client.rpc(Memory)`.
+- Збірка GUI: обов'язково **один CommonJS-файл** (`dist/gui-experimental.cjs`), vite-пресет
+  `@opencode/plugin/gui/vite`; dev-залежності: `vite`, `vite-plugin-solid`, `solid-js`.
+
+```ts
+// vite.config.ts
+import { defineConfig } from "vite"
+import { gui } from "@opencode/plugin/gui/vite"
+export default defineConfig({ plugins: [gui()] })   // entry src/gui.tsx → dist/gui-experimental.cjs
+```

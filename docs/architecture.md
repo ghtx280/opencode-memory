@@ -19,6 +19,8 @@
 ```
 src/
   index.ts              # Plugin.define: реєстрація хуків, команд, ініціалізація
+  rpc.ts                # Rpc.define("opencode-memory") — контракт GUI ↔ сервер
+  gui.tsx               # GUI-частина для десктопу (Panel + Command), збірка → dist/gui-experimental.cjs
   config.ts             # нормалізація опцій + env, валідація, дефолти
   logging.ts            # логгер без чутливих даних (redaction)
   db/
@@ -45,13 +47,38 @@ src/
     redact.ts           # локальний фільтр чутливої інформації
     policy.ts           # виключення сесій/категорій, що йде назовні
   commands/
-    memory.ts           # команда "memory" + парсер підкоманд
+    memory.ts           # команда "memory" + парсер підкоманд (TUI/десктоп/CLI)
   queue/
     writer.ts           # асинхронна черга запису з retry/backoff
 ```
 
 Принцип: жоден модуль не імпортує `@opencode/plugin` (крім `index.ts` і типів) — бізнес-логіка
 тестується без сервера.
+
+### 2.1 Структура пакета (десктоп + CLI)
+
+```jsonc
+{
+  "name": "opencode-memory",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",                       // серверна частина (працює і в десктопі, і в терміналі)
+    "./rpc": "./src/rpc.ts",                     // контракт для GUI/TUI/зовнішніх клієнтів
+    "./gui-experimental": "./dist/gui-experimental.cjs"   // нативний UI десктопу (потрібен бандл)
+  },
+  "files": ["src", "dist"],
+  "devDependencies": {
+    "@opencode/plugin": "2.3.2",
+    "vite": "^7", "vite-plugin-solid": "^2", "solid-js": "^1.9"   // лише для збірки GUI
+  }
+}
+```
+
+- Серверна частина — **єдине джерело істини** пам'яті: вона працює в тому сервері, який обслуговує
+  і десктоп, і термінал (зараз це один і той самий процес — див. `docs/research.md` §11).
+- GUI-частина — лише подання: читає дані через `ctx.client.rpc(Memory)` і не має власного стану.
+- Плагін має бути вказаний у **глобальному** `~/.config/opencode/opencode.json(c)`, щоб GUI-частина
+  з'явилася в кожному вікні десктопу.
 
 ## 3. Схема бази даних (SQLite + FTS5)
 
@@ -307,6 +334,70 @@ Fallback для клієнтів, які не диспатчать плагін-
 текст `/memory …` розпізнається, команда виконується, а промпт замінюється результатом
 (опція `commandFallback`, дефолт `true`).
 
+### 5.6 Десктоп: нативний UI (GUI-частина)
+
+Серверна частина працює однаково в десктопі й у терміналі. Для десктопу додаємо **подання**:
+
+```tsx
+// src/gui.tsx (збирається у dist/gui-experimental.cjs)
+import { Command, Panel, Plugin } from "@opencode/plugin/gui"
+import { Memory } from "./rpc"
+
+export default Plugin.define({
+  setup(ctx) {
+    // 1) вкладка в бічній панелі сесії: список, пошук, статистика, видалення
+    ctx.add(Panel, {
+      id: "memory",
+      region: "side",
+      list: () => [{ id: "list", title: ctx.t("memory.title") }],
+      render: () => <MemoryPanel />,
+    })
+
+    // 2) команда в палітрі + слэш-команда "/memory …" у композері десктопу
+    ctx.add(Command, {
+      id: "search",
+      title: ctx.t("memory.search"),
+      slash: { name: "memory", arguments: true },
+      run: async (input) => {
+        const result = await ctx.client.rpc(Memory).search({ query: input ?? "" })
+        // показати result у панелі
+      },
+    })
+  },
+})
+```
+
+- GUI **не** має власного стану: усі дані через `ctx.client.rpc(Memory)` (RPC-частина пакета).
+- `ctx.client` — клієнт того сервера, у якому працює плагін (тобто сервера десктопу); читати його
+  треба «на льоту», бо після рестарту сервера змінюється.
+- Стан UI (відкрита вкладка, фільтри) — через `Store.global` / `Store.session`.
+- Спеціальні дозволи: `ctx.add(MenuItem, { menu: "session.panel", … })` — кнопка «Memory» у меню «+».
+
+### 5.7 RPC-контракт (`src/rpc.ts`)
+
+```ts
+import { Rpc } from "@opencode/plugin/rpc"
+
+export const Memory = Rpc.define({
+  id: "opencode-memory",
+  methods: {
+    search:   { input: { /* query, scope, limit */ }, output: { /* memories[] */ } },
+    list:     { input: { /* scope, category, limit */ }, output: { /* memories[] */ } },
+    stats:    { output: { /* counts */ } },
+    inspect:  { input: { /* id */ }, output: { /* memory + source + history */ } },
+    remove:   { input: { /* id */ }, output: { /* ok */ } },
+    reindex:  { input: { /* sessionID? */ }, output: { /* ok */ } },
+  },
+  events: {
+    updated: { schema: { type: "object", additionalProperties: false } },
+  },
+})
+```
+
+Сервер реєструє реалізацію в `setup` через `ctx.rpc.register(Memory, { … })`; GUI й TUI викликають
+`ctx.client.rpc(Memory).search({ … })`. Подія `updated` дозволяє GUI оновити список одразу після
+автоматичного запису пам'яті.
+
 ## 6. Контракт Analyzer
 
 Один виклик → два блоки. Схема (JSON Schema, `strict`):
@@ -429,12 +520,12 @@ API-ключі, ідентифікатори каналів/тенантів.
 
 | Етап | Зміст | Критерій приймання |
 | --- | --- | --- |
-| 1 | Дослідження API, спайк | ✅ хуки, інжект, команди, SQLite, OpenRouter перевірено |
-| 2 | Каркас, конфіг, БД, схема, Global/Project memory, базові команди | `/memory list|stats|delete` працюють; факти пишуться/читаються; ізоляція проєктів |
+| 1 | Дослідження API, спайк | ✅ хуки, інжект, команди, SQLite, OpenRouter, десктоп-архітектура перевірено |
+| 2 | Каркас, конфіг, БД, схема, Global/Project memory, базові команди, RPC-контракт | `/memory list|stats|delete` працюють; факти пишуться/читаються; ізоляція проєктів |
 | 3 | Analyzer + WRITE/RETRIEVE + підключення до обробки повідомлень | факт, сказаний у розмові, зберігається й підвантажується в наступному запиті; збій analyzer'а не ламає сесію |
 | 4 | Фонова індексація, L1/L2/L3, витягування оригінальних фрагментів | попереднє обговорення знаходиться за змістом; конкретний фрагмент оригіналу доступний |
 | 5 | Оновлення фактів, суперечності, dedupe, контроль бюджета | застарілий факт оновлюється; контекст ≤ 2000 токенів; нерелевантне не потрапляє |
-| 6 | Тести, документація, інструкція встановлення, приклади конфігурації | тести зелені; README + docs; приклад `opencode.json` |
+| 6 | **GUI-частина десктопу** (Panel + Command + RPC), тести, документація, інструкція встановлення | в десктопі є вкладка «Memory» і слэш-команда `/memory`; тести зелені; README + docs; приклад `opencode.json` |
 
 Критерії готовності зі специфікації (§15) мапляться так:
 
@@ -474,3 +565,45 @@ API-ключі, ідентифікатори каналів/тенантів.
     надаються хостом. Інші залежності не потрібні: валідатор, HTTP-клієнт і черга пишемо самі.
 11. **Індексація не бачить «внутрішніх» повідомлень.** Інструменти, shell-виводи та compaction
     не індексуються як знання (лише як контекст сесії) — щоб не засмічувати пам'ять.
+
+## 12. Розгортання
+
+### 12.1 Встановлення (єдиний конфіг для десктопу й терміналу)
+
+```bash
+# 1) V2 CLI в PATH (десктоп уже використовує V2; термінал має піднятися до тієї ж версії)
+bun install -g --trust @opencode/cli@2.3.2       # → ~/.bun/bin/opencode
+
+# 2) плагін у глобальний конфіг (саме його читає і десктоп, і сервер CLI)
+#    ~/.config/opencode/opencode.json(c)
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "/home/anton/p/opencode-memory",   # або "opencode-memory" з npm
+      "options": { /* конфіг пам'яті */ }
+    }
+  ]
+}
+```
+
+Після цього:
+
+- **десктоп**: підхоплює той самий плагін (десктопний сервер читає глобальний `opencode.json(c)`),
+  а `dist/gui-experimental.cjs` дає вкладку «Memory» і слэш-команду;
+- **термінал** (`opencode` 2.3.2): той самий сервер, та сама БД пам'яті, ті самі ключі;
+- **стан пам'яті** живе у `~/.local/share/opencode/memory/memory.db` — спільний для обох.
+
+### 12.2 Перевірка, що все зведено до одного сервера
+
+```bash
+opencode --version                 # 2.3.x
+opencode service status            # http://127.0.0.1:PORT
+opencode api get /api/info         # {"version":"2.3.0","pid":…} — pid десктопного sidecar'а
+opencode auth list                 # список інтеграцій/кредіалів (єдине сховище)
+```
+
+### 12.3 Складники, які НЕ треба підтримувати
+
+- окремий GUI для TUI: TUI працює з тим самим сервером, команди `/memory` доступні й там;
+- окремий «десктопний режим» пам'яті: БД, аналізатор і пошук — серверні, клієнти лише показують.
