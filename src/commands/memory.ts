@@ -7,6 +7,21 @@ export interface MemoryCommandDeps {
   readonly config: MemoryConfig
   readonly projectId: string | null
   readonly databasePath: string
+  readonly diagnostics?: () => ServiceDiagnosticsLike
+}
+
+/** Structural type so the command layer does not import the service. */
+export interface ServiceDiagnosticsLike {
+  readonly analyzer: readonly {
+    readonly label: string
+    readonly healthy: boolean
+    readonly retryAt: number | null
+    readonly failures: number
+    readonly lastError: string | null
+  }[]
+  readonly queued: number
+  readonly lastAnalysisAt: number | null
+  readonly lastAnalysisError: string | null
 }
 
 interface ParsedCommand {
@@ -26,6 +41,7 @@ const HELP = [
   "  /memory edit <id> <text>    replace a memory's content",
   "  /memory delete <id>         soft-delete a memory",
   "  /memory forget <query>      delete every memory matching a query",
+  "  /memory analyzer            model chain and its health",
   "  /memory privacy             what leaves this machine",
 ].join("\n")
 
@@ -56,6 +72,24 @@ export function parseCommand(text: string): ParsedCommand {
   }
   const name = (args.shift() ?? "help").toLowerCase()
   return { name, args, flags }
+}
+
+
+function formatDiagnostics(deps: MemoryCommandDeps): string[] {
+  const diagnostics = deps.diagnostics?.()
+  if (!diagnostics) return []
+  const lines = ["", `Analyzer (${diagnostics.analyzer.length} links, queued writes: ${diagnostics.queued}):`]
+  for (const link of diagnostics.analyzer) {
+    const state = link.healthy
+      ? "ok"
+      : `cooldown${link.retryAt ? ` until ${new Date(link.retryAt).toISOString().slice(11, 19)}` : ""}`
+    const error = link.lastError ? ` — ${link.lastError}` : ""
+    lines.push(`  ${state}  ${link.label}${error}`)
+  }
+  if (diagnostics.lastAnalysisAt) {
+    lines.push(`  last analysis: ${new Date(diagnostics.lastAnalysisAt).toISOString()}`)
+  }
+  return lines
 }
 
 function formatDate(value: number | null): string {
@@ -112,6 +146,7 @@ export async function runMemoryCommand(text: string, deps: MemoryCommandDeps): P
       `  global ${stats.global} · project ${stats.project}`,
       `  database: ${deps.databasePath}`,
       `  analyzer chain: ${config.analyzer.chain.length} entries`,
+      ...formatDiagnostics(deps),
       "",
       HELP,
     ].join("\n")
@@ -163,6 +198,7 @@ export async function runMemoryCommand(text: string, deps: MemoryCommandDeps): P
           `  by category: ${categories || "-"}`,
           `  oldest ${formatDate(stats.oldest)} · newest ${formatDate(stats.newest)}`,
           `  database: ${deps.databasePath}`,
+          ...formatDiagnostics(deps),
         ].join("\n")
       }
 
@@ -224,6 +260,17 @@ export async function runMemoryCommand(text: string, deps: MemoryCommandDeps): P
         const result = await store.update(id, { content }, "manual edit")
         return result.ok ? `Memory #${id} updated.` : `Cannot update #${id}: ${result.reason}`
       }
+
+      case "analyzer":
+        return [
+          `Analyzer chain (${config.analyzer.chain.length}):`,
+          ...config.analyzer.chain.map((entry, index) =>
+            entry.backend === "opencode"
+              ? `  ${index + 1}. opencode ${entry.provider}/${entry.model}`
+              : `  ${index + 1}. http ${entry.model} @ ${entry.baseUrl}`,
+          ),
+          ...formatDiagnostics(deps),
+        ].join("\n")
 
       case "privacy":
         return [

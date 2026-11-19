@@ -110,3 +110,23 @@ test("unknown subcommands return help", async () => {
   expect(text).toContain("Unknown subcommand")
   expect(text).toContain("/memory stats")
 })
+
+test("shows analyzer diagnostics", async () => {
+  const withDiagnostics: MemoryCommandDeps = {
+    ...deps,
+    diagnostics: () => ({
+      analyzer: [
+        { label: "kilo/a:free", healthy: true, retryAt: null, failures: 0, lastError: null },
+        { label: "kilo/b:free", healthy: false, retryAt: Date.now() + 60_000, failures: 2, lastError: "HTTP 429" },
+      ],
+      queued: 3,
+      lastAnalysisAt: Date.now(),
+      lastAnalysisError: null,
+    }),
+  }
+  const text = await runMemoryCommand("analyzer", withDiagnostics)
+  expect(text).toContain("kilo/a:free")
+  expect(text).toContain("cooldown")
+  expect(text).toContain("HTTP 429")
+  expect(text).toContain("queued writes: 3")
+})

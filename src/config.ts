@@ -39,6 +39,7 @@ export interface MemoryConfig {
   }
   readonly analyzer: {
     readonly chain: readonly AnalyzerEntry[]
+    readonly timeoutMs: number
     readonly cooldownMs: number
     readonly maxRetries: number
     readonly maxInputChars: number
@@ -118,6 +119,7 @@ export const DEFAULT_CONFIG: MemoryConfig = {
   scopes: { global: true, project: true },
   analyzer: {
     chain: DEFAULT_CHAIN,
+    timeoutMs: 8_000,
     cooldownMs: 5 * 60_000,
     maxRetries: 1,
     maxInputChars: 2_000,
@@ -271,6 +273,7 @@ export function loadConfig(options: Record<string, unknown>, warn: Warn = () => 
     },
     analyzer: {
       chain: readChain(analyzer.chain, warn),
+      timeoutMs: readNumber(analyzer.timeoutMs, DEFAULT_CONFIG.analyzer.timeoutMs, "analyzer.timeoutMs", warn, 100),
       cooldownMs: readNumber(analyzer.cooldownMs, DEFAULT_CONFIG.analyzer.cooldownMs, "analyzer.cooldownMs", warn, 0),
       maxRetries: readNumber(analyzer.maxRetries, DEFAULT_CONFIG.analyzer.maxRetries, "analyzer.maxRetries", warn, 0),
       maxInputChars: readNumber(analyzer.maxInputChars, DEFAULT_CONFIG.analyzer.maxInputChars, "analyzer.maxInputChars", warn, 100),

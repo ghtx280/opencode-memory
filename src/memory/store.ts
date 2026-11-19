@@ -307,6 +307,26 @@ export class MemoryStore {
     return this.searchLike(query, filter, limit)
   }
 
+  /** Distinct topic keys visible in this project, used to help the analyzer update facts. */
+  keys(projectId: string | null, limit = 40): string[] {
+    const rows = projectId
+      ? this.db.all<{ key: string }>(
+          `SELECT DISTINCT key FROM memories
+            WHERE key IS NOT NULL AND status IN ('active','conflicted')
+              AND (scope = 'global' OR project_id = ?)
+            ORDER BY updated_at DESC LIMIT ?`,
+          projectId,
+          limit,
+        )
+      : this.db.all<{ key: string }>(
+          `SELECT DISTINCT key FROM memories
+            WHERE key IS NOT NULL AND status IN ('active','conflicted') AND scope = 'global'
+            ORDER BY updated_at DESC LIMIT ?`,
+          limit,
+        )
+    return rows.map((row) => row.key)
+  }
+
   private searchLike(query: string, filter: MemoryFilter, limit: number): SearchHit[] {
     const trimmed = normalizeContent(query)
     if (trimmed === "") return []
