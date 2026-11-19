@@ -1,65 +1,49 @@
-# Спайк Етапу 1 — як відтворити перевірку
+# Спайк Етапу 1
 
-Спайк — це `src/index.ts` (серверна частина плагіна) + `src/db/sqlite.ts` (адаптер SQLite).
+Спайк-код (перевірка хуків, інжекту, команд, SQLite) замінено повноцінною реалізацією
+під час Етапу 2. Оригінальний спайк збережено в історії git — коміт `d97c056`
+(`src/index.ts` до Етапу 2).
 
-## 1. Збірка (ловить синтаксичні/бандл-помилки)
+## Що саме перевірялося
+
+| Перевірка | Як |
+| --- | --- |
+| Плагін завантажується у V2 | `opencode run "hi" --standalone` + лог `loading plugin` |
+| SQLite + FTS5 у Bun | запис/читання факту, `MATCH`-запит |
+| Хук `prompt` бачить повідомлення | лог `sessionID`, `messageID`, текст |
+| Хук `context` доходить до провайдера | тимчасовий `http.request` + перевірка `<memory>` у body |
+| Дедуплікація інжекту | `messageID` з `prompt` == `id` останнього user-повідомлення в `context` |
+| `experimental.idle` | лог завершення сесії |
+| TUI викликає плагін-команду | tmux: `/memory search typescript` → `execute({ text: "search typescript" })` |
+| Ключ OpenRouter з інтеграції | `ctx.integration.connection.active("openrouter")` → `resolve()` → `{ type, key }` |
+
+## Як повторити зараз (Етап 2)
 
 ```bash
-bun build src/index.ts --target=bun --outfile=/tmp/opencode/out.js
-```
-
-> Помилка `await` поза async-функцією в хуку — саме так Bun повідомляє про проблему зі
-> `ctx.session.hook("context", async (event) => ...)`. Синтаксис перевіряється саме збіркою,
-> а не `tsc` (tsc не ловить `await` у не-async callback, якщо тип хука допускає `void`).
-
-## 2. Запуск у V2
-
-```bash
-# тестовий проєкт
-mkdir -p /tmp/opencode/spike-project
-cat > /tmp/opencode/spike-project/opencode.json <<'EOF'
+mkdir -p /tmp/spike-project && cd /tmp/spike-project
+cat > opencode.json <<'EOF'
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": [{ "package": "<шлях>/opencode-memory" }]
+  "plugins": [{
+    "package": "/home/anton/p/opencode-memory",
+    "options": { "database": { "path": "/tmp/spike-project/memory.db" }, "logging": { "level": "debug" } }
+  }],
+  "model": "kilo/baidu/ernie-5.5-flash-preview:free"
 }
 EOF
 
-cd /tmp/opencode/spike-project
-<шлях>/opencode-memory/node_modules/.bin/opencode run "hi" --standalone
-cat /tmp/opencode/spike.log
+opencode --standalone        # TUI
+# /memory add user prefers Kysely over Prisma --category technical
+# /memory list
+# What do I prefer for database access?
 ```
 
-Очікуваний лог:
+Очікувано: команда створює запис у БД, а наступна відповідь згадує Kysely **без** виклику
+tool — це працює автоматичний інжект із хука `context`.
 
-```
-setup {"runtime":"bun","app":"2.3.2","directory":"…","project":"…"}
-setup done
-prompt {"sessionID":"ses_…","messageID":"msg_…","text":"hi"}
-context {"sessionID":"ses_…","system":4,"messages":1,"lastUserMessageID":"msg_…"}
-idle {"sessionID":"ses_…","background":0}
-cleanup
-```
+## Важливі граблі
 
-## 3. Перевірка інжекту (що пам'ять реально доходить до моделі)
-
-Тимчасово додати хук `http.request`:
-
-```ts
-await ctx.session.hook("http.request", async (event) => {
-  const body = await event.request.clone().text()
-  console.log(body.includes("<memory>")) // true для kind === "primary"
-})
-```
-
-Перевірено: у body запиту до провайдера присутній інжектований system-блок.
-
-## 4. Перевірка команди (TUI)
-
-```bash
-tmux new-session -d -s spike "cd /tmp/opencode/spike-project && opencode --standalone"
-tmux send-keys -t spike "/memory search typescript"
-tmux send-keys -t spike Enter
-```
-
-Очікувано в лозі: `command.memory {"sessionID":"ses_…","text":"search typescript"}` —
-тобто TUI викликає плагін-команду і передає аргументи в `prompt.text`.
+- Bun повідомляє про `await` у не-async callback як `"await" can only be used inside an
+  "async" function` **під час збірки**, а не в `tsc`.
+- `ctx.options` у спільному (десктопному) сервері може бути закешований з моменту старту;
+  для чистих експериментів запускайте `--standalone`.

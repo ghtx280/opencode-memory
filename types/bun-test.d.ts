@@ -19,6 +19,9 @@ declare module "bun:test" {
     toBeUndefined(): void
     toBeDefined(): void
     toThrow(): void
+    toBeGreaterThan(expected: number): void
+    toBeGreaterThanOrEqual(expected: number): void
+    toBeLessThan(expected: number): void
     not: {
       toBe(expected: unknown): void
       toEqual(expected: unknown): void

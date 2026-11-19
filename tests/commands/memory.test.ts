@@ -1,0 +1,112 @@
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { parseCommand, runMemoryCommand, type MemoryCommandDeps } from "../../src/commands/memory"
+import { loadConfig } from "../../src/config"
+import { openMemoryDatabase, type MemoryDatabase } from "../../src/db/database"
+import { silentLogger } from "../../src/logging"
+import { MemoryStore } from "../../src/memory/store"
+
+let directory: string
+let db: MemoryDatabase
+let deps: MemoryCommandDeps
+
+beforeAll(async () => {
+  directory = mkdtempSync(join(tmpdir(), "opencode-memory-command-"))
+  db = await openMemoryDatabase(join(directory, "memory.db"), silentLogger())
+  deps = {
+    store: new MemoryStore(db, silentLogger()),
+    config: loadConfig({}),
+    projectId: "proj-test",
+    databasePath: join(directory, "memory.db"),
+  }
+})
+
+afterAll(() => {
+  db.close()
+  rmSync(directory, { recursive: true, force: true })
+})
+
+beforeEach(() => {
+  db.run("DELETE FROM memories")
+  db.run("DELETE FROM memory_history")
+})
+
+test("parses flags with and without equals", () => {
+  const parsed = parseCommand("add prefers bun --scope=global --importance 4 --category technical")
+  expect(parsed.name).toBe("add")
+  expect(parsed.args).toEqual(["prefers", "bun"])
+  expect(parsed.flags.scope).toBe("global")
+  expect(parsed.flags.importance).toBe("4")
+  expect(parsed.flags.category).toBe("technical")
+})
+
+test("shows an overview for an empty command", async () => {
+  const text = await runMemoryCommand("", deps)
+  expect(text).toContain("Memories:")
+  expect(text).toContain("/memory search <query>")
+})
+
+test("adds, searches, inspects and deletes a memory", async () => {
+  const added = await runMemoryCommand("add prefers Kysely over Prisma --category technical", deps)
+  expect(added).toContain("created:")
+
+  const found = await runMemoryCommand("search kysely", deps)
+  expect(found).toContain("prefers Kysely over Prisma")
+
+  const list = await runMemoryCommand("list", deps)
+  expect(list).toContain("[global/technical]")
+
+  const id = Number(added.match(/#(\d+)/)?.[1])
+  expect(Number.isFinite(id)).toBe(true)
+
+  const inspected = await runMemoryCommand(`inspect ${id}`, deps)
+  expect(inspected).toContain("status: active")
+
+  const deleted = await runMemoryCommand(`delete ${id}`, deps)
+  expect(deleted).toContain("deleted")
+  expect(await runMemoryCommand("list", deps)).toContain("No memories")
+})
+
+test("stores project memory when asked", async () => {
+  const added = await runMemoryCommand("add uses SQLite for memory --scope project --category architecture", deps)
+  expect(added).toContain("[project/architecture]")
+  const list = await runMemoryCommand("list --scope project", deps)
+  expect(list).toContain("uses SQLite for memory")
+})
+
+test("rejects unknown categories by falling back to other", async () => {
+  const added = await runMemoryCommand("add something odd --category nonsense", deps)
+  expect(added).toContain("[global/other]")
+})
+
+test("reports stats with scope counters", async () => {
+  await runMemoryCommand("add global fact", deps)
+  await runMemoryCommand("add project fact --scope project", deps)
+  const stats = await runMemoryCommand("stats", deps)
+  expect(stats).toContain("global 1")
+  expect(stats).toContain("project 1")
+})
+
+test("forgets by query", async () => {
+  await runMemoryCommand("add temporary note about zeta", deps)
+  await runMemoryCommand("add permanent note about alpha", deps)
+  const removed = await runMemoryCommand("forget zeta", deps)
+  expect(removed).toContain("Deleted 1")
+  const list = await runMemoryCommand("list", deps)
+  expect(list).not.toContain("zeta")
+  expect(list).toContain("alpha")
+})
+
+test("prints privacy information including the analyzer chain", async () => {
+  const text = await runMemoryCommand("privacy", deps)
+  expect(text).toContain("Never sent")
+  expect(text).toContain("analyzer chain:")
+})
+
+test("unknown subcommands return help", async () => {
+  const text = await runMemoryCommand("bogus", deps)
+  expect(text).toContain("Unknown subcommand")
+  expect(text).toContain("/memory stats")
+})

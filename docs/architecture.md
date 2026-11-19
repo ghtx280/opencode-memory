@@ -334,72 +334,80 @@ Fallback для клієнтів, які не диспатчать плагін-
 текст `/memory …` розпізнається, команда виконується, а промпт замінюється результатом
 (опція `commandFallback`, дефолт `true`).
 
-### 5.6 Десктоп: нативний UI (GUI-частина)
+### 5.6 UI: крок «Згадую» у сесії
 
-Серверна частина працює однаково в десктопі й у терміналі. Для десктопу додаємо **подання**:
+Повноцінний GUI (окрема панель десктопу) **не робимо на цьому етапі**. Замість нього —
+найближчий підтримуваний V2-механізм: **tool-крок**.
 
-```tsx
-// src/gui.tsx (збирається у dist/gui-experimental.cjs)
-import { Command, Panel, Plugin } from "@opencode/plugin/gui"
-import { Memory } from "./rpc"
+- Зареєстровано інструмент `memory_search` (namespace `memory`). Коли модель або команда
+  його викликає, у сесії з'являється звичайний крок інструмента, а `context.progress({
+  status: "Згадую…" })` показує статус.
+- Автоматичне підвантаження перед відповіддю лишається **невидимим** (хук `context`):
+  нуль зайвих токенів, нуль шуму в історії. Це свідомий вибір, а не недоробка.
+- Скільки разів пам'ять реально використана, видно в `/memory inspect <id>` (`used: N`)
+  і в `/memory stats`.
 
-export default Plugin.define({
-  setup(ctx) {
-    // 1) вкладка в бічній панелі сесії: список, пошук, статистика, видалення
-    ctx.add(Panel, {
-      id: "memory",
-      region: "side",
-      list: () => [{ id: "list", title: ctx.t("memory.title") }],
-      render: () => <MemoryPanel />,
-    })
+Чому не «справжній» крок на кшталт «Міркування»: у V2 немає API, щоб додати довільний
+елемент таймлайну. `session.status` має лише `idle | retry | busy`; `session.synthetic`
+створює повідомлення, яке потрапляє і в історію, і в контекст моделі. Деталі — у
+`docs/research.md` §13.
 
-    // 2) команда в палітрі + слэш-команда "/memory …" у композері десктопу
-    ctx.add(Command, {
-      id: "search",
-      title: ctx.t("memory.search"),
-      slash: { name: "memory", arguments: true },
-      run: async (input) => {
-        const result = await ctx.client.rpc(Memory).search({ query: input ?? "" })
-        // показати result у панелі
-      },
-    })
-  },
-})
-```
+GUI-частина (`./gui-experimental`) залишається опційною на майбутнє: серверна частина вже
+відокремлена від подання, тож панель можна додати без переписування логіки.
 
-- GUI **не** має власного стану: усі дані через `ctx.client.rpc(Memory)` (RPC-частина пакета).
-- `ctx.client` — клієнт того сервера, у якому працює плагін (тобто сервера десктопу); читати його
-  треба «на льоту», бо після рестарту сервера змінюється.
-- Стан UI (відкрита вкладка, фільтри) — через `Store.global` / `Store.session`.
-- Спеціальні дозволи: `ctx.add(MenuItem, { menu: "session.panel", … })` — кнопка «Memory» у меню «+».
+### 5.7 RPC (на майбутнє, не реалізовано)
 
-### 5.7 RPC-контракт (`src/rpc.ts`)
-
-```ts
-import { Rpc } from "@opencode/plugin/rpc"
-
-export const Memory = Rpc.define({
-  id: "opencode-memory",
-  methods: {
-    search:   { input: { /* query, scope, limit */ }, output: { /* memories[] */ } },
-    list:     { input: { /* scope, category, limit */ }, output: { /* memories[] */ } },
-    stats:    { output: { /* counts */ } },
-    inspect:  { input: { /* id */ }, output: { /* memory + source + history */ } },
-    remove:   { input: { /* id */ }, output: { /* ok */ } },
-    reindex:  { input: { /* sessionID? */ }, output: { /* ok */ } },
-  },
-  events: {
-    updated: { schema: { type: "object", additionalProperties: false } },
-  },
-})
-```
-
-Сервер реєструє реалізацію в `setup` через `ctx.rpc.register(Memory, { … })`; GUI й TUI викликають
-`ctx.client.rpc(Memory).search({ … })`. Подія `updated` дозволяє GUI оновити список одразу після
-автоматичного запису пам'яті.
+Коли з'явиться GUI або зовнішній клієнт, контракт `Rpc.define("opencode-memory")` дасть
+типізовані `search/list/stats/inspect/remove` та подію `updated`. Зараз ці операції
+доступні через команду `/memory` і tool `memory_search`, тому RPC не додаємо передчасно.
 
 ## 6. Контракт Analyzer
+## 6. Контракт Analyzer
 
+Один виклик → два блоки (WRITE + RETRIEVE). Модель **не зашита в код**: усе задається
+конфігурацією як ланцюжок (див. §6.1).
+
+### 6.1 Ланцюжок моделей (fallback chain)
+
+```jsonc
+"analyzer": {
+  "chain": [
+    { "backend": "opencode", "provider": "kilo", "model": "baidu/ernie-5.5-flash-preview:free", "timeoutMs": 15000 },
+    { "backend": "opencode", "provider": "kilo", "model": "nvidia/nemotron-3.5-lightning:free", "timeoutMs": 15000 },
+    { "backend": "opencode", "provider": "openrouter", "model": "baidu/ernie-5.5-flash-preview:free", "timeoutMs": 15000 },
+    { "backend": "opencode", "provider": "opencode", "model": "deepseek-v4.1-flash-free", "timeoutMs": 20000 },
+    { "backend": "openai-compatible", "baseUrl": "https://ai-gateway.kilo.ai/api/v1",
+      "model": "baidu/ernie-5.5-flash-preview:free", "structuredOutput": "json_schema", "timeoutMs": 20000 }
+  ],
+  "cooldownMs": 300000,
+  "maxRetries": 1,
+  "maxInputChars": 2000
+}
+```
+
+Семантика:
+
+1. Запит іде по ланцюжку згори вниз. Успіх → цей елемент стає «бажаним» і запам'ятовується.
+2. Помилка (timeout, 429, 402, 404, 5xx, невалідний JSON після `maxRetries`) → елемент
+   позначається «нездоровим» на `cooldownMs` і запит переходить до наступного.
+3. «Нездорові» елементи пропускаються, доки не мине cooldown (стан — у пам'яті процесу,
+   тому після рестарту ланцюжок знову пробується з початку).
+4. Якщо впали всі — пам'ять просто не спрацьовує цього разу (`degraded`), сесія працює далі.
+   У `/memory` видно стан ланцюжка й останню помилку (без чутливих даних).
+
+`backend: "opencode"` — виклик через `ctx.experimental.generate.text` з
+`model: { providerID, id }`. **Ключі не потрібні**: використовуються провайдери й кредіали
+самого OpenCode (десктоп і термінал бачать ті самі). Це основний шлях.
+
+`backend: "openai-compatible"` — прямий HTTP до OpenAI-сумісного ендпоінта (Kilo Gateway,
+OpenRouter, локальний сервер). Ключ — лише з `apiKeyEnv` (ім'я змінної оточення); у
+`opencode.json` ключ не пишеться. Дає повний контроль (`response_format: json_schema`).
+Це аварійний шлях, якщо generation API недоступний.
+
+Обидва бекенди не прив'язані до конкретної моделі: щоб перемкнутися, достатньо змінити
+`chain` у конфізі й перезавантажити плагін.
+
+### 6.2 Схема відповіді
 Один виклик → два блоки. Схема (JSON Schema, `strict`):
 
 ```jsonc
@@ -520,12 +528,12 @@ API-ключі, ідентифікатори каналів/тенантів.
 
 | Етап | Зміст | Критерій приймання |
 | --- | --- | --- |
-| 1 | Дослідження API, спайк | ✅ хуки, інжект, команди, SQLite, OpenRouter, десктоп-архітектура перевірено |
-| 2 | Каркас, конфіг, БД, схема, Global/Project memory, базові команди, RPC-контракт | `/memory list|stats|delete` працюють; факти пишуться/читаються; ізоляція проєктів |
+| 1 | Дослідження API, спайк | ✅ хуки, інжект, команди, SQLite, OpenRouter/Kilo, десктоп-архітектура перевірено |
+| 2 | Каркас, конфіг, БД, схема, Global/Project memory, базові команди | ✅ реалізовано: 26 тестів зелені, живий прогін у V2 (див. §10) |
 | 3 | Analyzer + WRITE/RETRIEVE + підключення до обробки повідомлень | факт, сказаний у розмові, зберігається й підвантажується в наступному запиті; збій analyzer'а не ламає сесію |
 | 4 | Фонова індексація, L1/L2/L3, витягування оригінальних фрагментів | попереднє обговорення знаходиться за змістом; конкретний фрагмент оригіналу доступний |
 | 5 | Оновлення фактів, суперечності, dedupe, контроль бюджета | застарілий факт оновлюється; контекст ≤ 2000 токенів; нерелевантне не потрапляє |
-| 6 | **GUI-частина десктопу** (Panel + Command + RPC), тести, документація, інструкція встановлення | в десктопі є вкладка «Memory» і слэш-команда `/memory`; тести зелені; README + docs; приклад `opencode.json` |
+| 6 | Тести, документація, інструкція встановлення | тести зелені; README + docs; приклад `opencode.json` |
 
 Критерії готовності зі специфікації (§15) мапляться так:
 
@@ -607,3 +615,44 @@ opencode auth list                 # список інтеграцій/кред�
 
 - окремий GUI для TUI: TUI працює з тим самим сервером, команди `/memory` доступні й там;
 - окремий «десктопний режим» пам'яті: БД, аналізатор і пошук — серверні, клієнти лише показують.
+
+## 13. Стан реалізації (Етап 2 завершено)
+
+### Що працює зараз (перевірено на живому V2 2.3.2)
+
+| Можливість | Файл | Перевірка |
+| --- | --- | --- |
+| Конфіг із валідацією та дефолтами (ніколи не кидає) | `src/config.ts` | 5 юніт-тестів |
+| Логування з редакцією секретів | `src/logging.ts` | — |
+| SQLite-схема + міграції (`PRAGMA user_version`), WAL | `src/db/database.ts`, `src/db/migrations.ts` | 3 тести |
+| Global/Project memory, дедуплікація, supersede, конфлікти, історія | `src/memory/store.ts` | 9 тестів |
+| FTS5-пошук із фільтрами (scope/project/category/importance) + LIKE-fallback | `src/memory/store.ts` | тести + живий прогін |
+| Команда `/memory` (search/list/stats/inspect/add/edit/delete/forget/privacy) | `src/commands/memory.ts` | 9 тестів |
+| Tool `memory_search` із кроком «Згадую…» | `src/index.ts` | живий прогін (TUI показав tool-крок) |
+| Автоматичний інжект релевантної пам'яті перед відповіддю | `src/index.ts` (`context` hook) | живий прогін: модель відповіла «Kysely over Prisma» без tool-виклику |
+| Ізоляція проєктів | `src/memory/store.ts` | тест + живий прогін |
+
+Живий прогін (TUI, `opencode --standalone` у тестовому проєкті):
+
+```
+/memory add user prefers Kysely over Prisma --category technical
+  → created: #1 [global/technical] user prefers Kysely over Prisma
+/memory list
+  → #1 global/technical ★3 — user prefers Kysely over Prisma
+"What do I prefer for database access?"
+  → "Kysely over Prisma."   (без tool-виклику — спрацював інжект із хука context)
+```
+
+`use_count` у БД після цього = 4 (інжекти + tool-виклики), тобто облік використання працює.
+
+### Що ще НЕ реалізовано (наступні етапи)
+
+- **Analyzer** (Етап 3): ланцюжок моделей описаний і перевірений вручну
+  (`experimental.generate.text` + Kilo/OpenRouter), але в коді ще немає клієнта, JSON-схеми,
+  валідатора та черги запису.
+- **Автоматичний WRITE**: зараз факти додаються вручну (`/memory add`) або через tool.
+  Автоматичне витягування фактів із розмови — Етап 3.
+- **Фонова індексація** L1/L2/L3 (Етап 4): таблиці вже створені, індексатора немає.
+- **Семантичні дублікати** (Етап 5): зараз точний хеш + `key`-supersede; схожість за
+  токенами ще не додана.
+- **GUI/RPC**: свідомо відкладено (§5.6–5.7).

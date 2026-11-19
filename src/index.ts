@@ -1,81 +1,224 @@
-/**
- * Спайк Етапу 1: перевірка ключових механізмів OpenCode V2.
- *
- * Перевіряє:
- *  - завантаження TS-плагіна з локального каталогу;
- *  - SQLite (bun:sqlite у V2-сервері) + FTS5;
- *  - хук `prompt` (нове повідомлення);
- *  - хук `context` (інжект пам'яті в system-контекст);
- *  - хук `experimental.idle` (сигнал для фонової індексації);
- *  - реєстрацію та виклик команди `memory` з TUI.
- *
- * Етап 2 замінить цей файл на повноцінну реалізацію (див. docs/architecture.md).
- */
 import { Plugin } from "@opencode/plugin"
-import { appendFileSync } from "node:fs"
-import { openDatabase } from "./db/sqlite"
+import { runMemoryCommand } from "./commands/memory"
+import { loadConfig } from "./config"
+import { openMemoryDatabase, type MemoryDatabase } from "./db/database"
+import { createLogger, type Logger } from "./logging"
+import { MemoryStore } from "./memory/store"
+import { estimateTokens } from "./memory/normalize"
+import type { MemoryRecord, SearchHit } from "./memory/types"
 
-const LOG = process.env.SPIKE_LOG ?? "/tmp/opencode/spike.log"
+interface ToolInput {
+  readonly query: string
+  readonly scope?: "global" | "project" | "both"
+  readonly limit?: number
+}
 
-function log(...parts: unknown[]) {
-  appendFileSync(LOG, parts.map((part) => (typeof part === "string" ? part : JSON.stringify(part))).join(" ") + "\n")
+function textOf(message: unknown): string {
+  if (!message || typeof message !== "object") return ""
+  const record = message as { role?: string; content?: unknown }
+  if (typeof record.content === "string") return record.content
+  if (!Array.isArray(record.content)) return ""
+  return record.content
+    .map((part) => {
+      if (!part || typeof part !== "object") return ""
+      const value = part as { type?: string; text?: unknown }
+      return value.type === "text" && typeof value.text === "string" ? value.text : ""
+    })
+    .filter((value) => value !== "")
+    .join(" ")
+    .trim()
+}
+
+function lastUserMessage(messages: readonly unknown[]): { id?: string; text: string } | undefined {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]
+    if (!message || typeof message !== "object") continue
+    if ((message as { role?: string }).role !== "user") continue
+    return { id: (message as { id?: string }).id, text: textOf(message) }
+  }
+  return undefined
+}
+
+function formatHit(hit: SearchHit | MemoryRecord): string {
+  const scope = hit.scope === "global" ? "global" : "project"
+  const source = hit.sourceSessionId
+    ? ` [source: ${hit.sourceSessionId}${hit.sourceMessageId ? `/${hit.sourceMessageId}` : ""}]`
+    : ""
+  return `- (${scope}/${hit.category}) ${hit.content}${source}`
+}
+
+/**
+ * Builds the compact memory block that is injected into the model request.
+ * Results are grouped by scope and trimmed to the configured token budget.
+ */
+function buildMemoryBlock(hits: readonly SearchHit[], budgetTokens: number): string | null {
+  if (hits.length === 0) return null
+  const global = hits.filter((hit) => hit.scope === "global")
+  const project = hits.filter((hit) => hit.scope === "project")
+  const lines: string[] = []
+  let used = 0
+
+  const push = (line: string): boolean => {
+    const cost = estimateTokens(line) + 1
+    if (used + cost > budgetTokens) return false
+    lines.push(line)
+    used += cost
+    return true
+  }
+
+  if (global.length > 0) {
+    if (!push("Global memory (about the user, applies to every project):")) return null
+    for (const hit of global) if (!push(formatHit(hit))) break
+  }
+  if (project.length > 0) {
+    if (!push("Project memory (this project only):")) return null
+    for (const hit of project) if (!push(formatHit(hit))) break
+  }
+  if (lines.length === 0) return null
+  return `<memory>\n${lines.join("\n")}\n</memory>`
 }
 
 export default Plugin.define({
-  id: "memory-spike",
+  id: "opencode-memory",
   async setup(ctx) {
-    log(
-      "setup",
-      JSON.stringify({
-        runtime: typeof (globalThis as { Bun?: unknown }).Bun !== "undefined" ? "bun" : "node",
-        app: ctx.app.version,
-        directory: ctx.location.directory,
-        project: ctx.location.project.id,
-      }),
-    )
+    const bootLog = createLogger({ level: "warn" })
+    const config = loadConfig(ctx.options as Record<string, unknown>, (message) => bootLog.warn(message))
+    const log = createLogger({ level: config.logging.level })
+    const projectId = ctx.location.project.id
 
-    const db = await openDatabase(process.env.SPIKE_DB ?? "/tmp/opencode/spike.db")
-    db.exec("CREATE TABLE IF NOT EXISTS facts (id INTEGER PRIMARY KEY, content TEXT, created INTEGER)")
-    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(content)")
-    db.prepare("INSERT INTO facts (content, created) VALUES (?, ?)").run("spike fact: user prefers TypeScript", Date.now())
+    if (!config.enabled) {
+      log.info("plugin disabled by configuration")
+      return
+    }
 
-    await ctx.session.hook("prompt", (event) => {
-      log("prompt", JSON.stringify({ sessionID: event.sessionID, messageID: event.messageID, text: event.prompt.text.slice(0, 120) }))
-    })
+    let database: MemoryDatabase | undefined
+    let store: MemoryStore | undefined
+    let setupError: string | undefined
 
-    await ctx.session.hook("context", (event) => {
-      const rows = db.prepare("SELECT content FROM facts ORDER BY id DESC LIMIT 1").all() as { content: string }[]
-      log(
-        "context",
-        JSON.stringify({
-          sessionID: event.sessionID,
-          system: event.system.length,
-          messages: event.messages.length,
-          lastUserMessageID: (event.messages.findLast((message) => (message as { role?: string }).role === "user") as { id?: string } | undefined)?.id,
-        }),
-      )
-      event.system.push({ type: "text", text: `<memory>\n${rows[0]?.content ?? ""}\n</memory>` })
-    })
+    try {
+      database = await openMemoryDatabase(config.database.path, log)
+      store = new MemoryStore(database, log)
+    } catch (error) {
+      setupError = error instanceof Error ? error.message : String(error)
+      log.error("failed to open the memory database", { error: setupError })
+    }
 
-    await ctx.session.hook("experimental.idle", (event) => {
-      log("idle", JSON.stringify({ sessionID: event.sessionID, background: event.background.length }))
-    })
+    const injected = new Map<string, string>()
 
-    await ctx.command.transform((editor) => {
-      editor.add({
-        name: "memory",
-        description: "spike memory command",
-        execute: async ({ sessionID, prompt }) => {
-          log("command.memory", JSON.stringify({ sessionID, text: prompt.text }))
-          await ctx.session.synthetic({ sessionID, text: "spike command output" })
-        },
+    const remember = (sessionID: string, messageID: string | undefined) => {
+      if (messageID) injected.set(sessionID, messageID)
+    }
+
+    const isExcludedSession = (sessionID: string) => config.privacy.excludedSessions.includes(sessionID)
+
+    if (store) {
+      const activeStore = store
+
+      await ctx.command.transform((editor) => {
+        editor.add({
+          name: "memory",
+          description: "Long-term memory: search, list, stats, inspect, delete",
+          execute: async ({ sessionID, prompt }) => {
+            const text = await runMemoryCommand(prompt.text, {
+              store: activeStore,
+              config,
+              projectId,
+              databasePath: config.database.path,
+            })
+            await ctx.session.synthetic({ sessionID, text })
+          },
+        })
       })
-    })
 
-    log("setup done")
+      if (config.ui.recallStep === "tool") {
+        await ctx.tool.transform((editor) => {
+          editor.namespace({
+            name: "memory",
+            description: "Long-term memory kept by the opencode-memory plugin",
+          })
+          editor.add({
+            name: "search",
+            description:
+              "Search long-term memory: user facts, project decisions and earlier discussions. Use it when the user refers to something agreed earlier or asks what you remember.",
+            input: {
+              type: "object",
+              properties: {
+                query: { type: "string", description: "What to look for" },
+                scope: { type: "string", enum: ["global", "project", "both"] },
+                limit: { type: "number" },
+              },
+              required: ["query"],
+              additionalProperties: false,
+            },
+            execute: async (input, context) => {
+              const { query, scope, limit } = input as ToolInput
+              if (typeof query !== "string" || query.trim() === "") {
+                return { content: "Provide a non-empty query." }
+              }
+              await context.progress({ status: "Згадую…", query })
+              const hits = activeStore.search(query, {
+                scope: scope ?? "both",
+                projectId,
+                limit: limit ?? config.context.maxResults,
+              })
+              if (hits.length === 0) return { content: `No memories match "${query}".` }
+              const block = buildMemoryBlock(hits, config.context.budgetTokens) ?? ""
+              void activeStore.touch(hits.map((hit) => hit.id)).catch(() => undefined)
+              return {
+                content: block,
+                metadata: { count: hits.length, scopes: [...new Set(hits.map((hit) => hit.scope))] },
+              }
+            },
+          })
+        })
+      }
+
+      await ctx.session.hook("context", (event) => {
+        try {
+          if (isExcludedSession(event.sessionID)) return
+          const user = lastUserMessage(event.messages as readonly unknown[])
+          if (!user || user.text.trim() === "") return
+          if (user.id && injected.get(event.sessionID) === user.id) return
+          if (user.text.startsWith("/memory")) return
+
+          const hits = activeStore.search(user.text, {
+            projectId,
+            limit: config.context.maxResults,
+          })
+          if (hits.length === 0) return
+
+          const block = buildMemoryBlock(hits, config.context.budgetTokens)
+          if (!block) return
+
+          event.system.push({ type: "text", text: block })
+          remember(event.sessionID, user.id)
+          void activeStore.touch(hits.map((hit) => hit.id)).catch(() => undefined)
+          log.debug("injected memory", { sessionID: event.sessionID, count: hits.length })
+        } catch (error) {
+          log.warn("memory injection failed", { error: error instanceof Error ? error.message : String(error) })
+        }
+      })
+    } else {
+      await ctx.command.transform((editor) => {
+        editor.add({
+          name: "memory",
+          description: "Long-term memory (unavailable: database error)",
+          execute: async ({ sessionID }) => {
+            await ctx.session.synthetic({
+              sessionID,
+              text: `Memory is unavailable: ${setupError ?? "unknown database error"}`,
+            })
+          },
+        })
+      })
+    }
+
     return () => {
-      log("cleanup")
-      db.close()
+      try {
+        database?.close()
+      } catch (error) {
+        log.warn("failed to close the memory database", { error: String(error) })
+      }
     }
   },
 })

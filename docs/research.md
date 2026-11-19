@@ -279,3 +279,84 @@ import { defineConfig } from "vite"
 import { gui } from "@opencode/plugin/gui/vite"
 export default defineConfig({ plugins: [gui()] })   // entry src/gui.tsx → dist/gui-experimental.cjs
 ```
+
+---
+
+## 12. Безкоштовні моделі: точні ліміти (перевірено 2026-11-19)
+
+### 12.1 OpenRouter **[V]**
+
+Офіційна таблиця (`openrouter.ai/docs/api_reference/limits`) і `GET /api/v1/key`:
+
+| Куплено кредитів (за весь час) | Запитів/хв | Запитів/день |
+| --- | --- | --- |
+| < 10 | 20 | **50** |
+| ≥ 10 | 20 | **1000** |
+
+Стан акаунта розробника (запит до `/api/v1/key`):
+
+```json
+{ "is_free_tier": false, "usage": 4.21,
+  "free_model_daily_requests": { "used": 0, "limit": 50, "remaining": 50 } }
+```
+
+Тобто 50/день — не помилка, а поточна сходинка; ліміт скидається щодня (UTC). Повідомлення
+`429 free-models-per-day` радить додати кредити, щоб відкрити 1000/день. Ключ із `auth.json`
+застарілий (`401 User not found`), робочий — інтеграція `openrouter` у `opencode.db`.
+
+### 12.2 Kilo Gateway **[V]**
+
+- Base URL: `https://ai-gateway.kilo.ai/api/v1` (OpenAI-compatible).
+- Безкоштовні моделі — з суфіксом `:free`; **анонімний доступ дозволений саме для них**.
+- Ліміт: **200 запитів/год на IP** (і для анонімних, і для автентифікованих) ≈ 4800/добу.
+- У каталозі гейтвею 473 моделі, з них **11 безкоштовних**, серед них:
+  `baidu/ernie-5.5-flash-preview:free`, `nvidia/nemotron-3.5-lightning:free`,
+  `nvidia/nemotron-3.5-ultra-550b-a55b:free`, `cohere/north-mini-code:free`, `particle-ai/particle-1:free` та ін.
+- Перевірено реальним запитом: `POST /chat/completions` без ключа, модель
+  `baidu/ernie-5.5-flash-preview:free`, `response_format: json_schema` → **200 OK, 3.7 с, валідний JSON**.
+- OpenCode вже має провайдер `kilo` з цими моделями (`opencode models | grep '^kilo/.*:free'`).
+
+### 12.3 OpenCode Console (провайдер `opencode`) **[V]**
+
+У каталозі 48 моделей, серед них безкоштовні: `deepseek-v4.1-flash-free`, `big-pickle`,
+`flint-40b-free`, `iceman-free`, `longcat-2.5-free`, `mimo-v2.6-flash-free`,
+`nemotron-3.5-lightning-free`, `tidepool-alpha-free` та ін. Частина має власні денні ліміти
+(наприклад LongCat 2.5 Free — 100/день); загальний ліміт Console не публікує числом.
+Провайдер уже автентифікований у користувача.
+
+### 12.4 Висновок для Analyzer
+
+Найдешевший і найнадійніший шлях — **не тримати ключів у плагіні взагалі**: викликати
+`ctx.experimental.generate.text({ model: { providerID, id }, prompt })`, який використовує
+провайдерів і кредіали самого OpenCode.
+
+Перевірено на живому сервері:
+
+| Модель | Результат |
+| --- | --- |
+| `kilo/baidu/ernie-5.5-flash-preview:free` | 200, 1.36 с |
+| `kilo/nvidia/nemotron-3.5-lightning:free` | 200, 1.41 с |
+| `opencode/deepseek-v4.1-flash-free` | 502 (upstream) — саме такий випадок має покривати ланцюжок |
+| `kilo/does/not-exist:free` | 404 `ModelNotFoundError` (типізована помилка) |
+
+Обмеження `experimental.generate.text`: лише `prompt` + `model`, без system-повідомлення,
+`response_format`, температури й `max_tokens`. Тому інструкції та JSON-схема вкладаються в
+сам prompt, а відповідь валідується локально.
+
+## 13. «Крок у сесії» (Згадую) — що реально доступно
+
+Перевірено типи та поведінку V2:
+
+| Спосіб | Що це дає | Обмеження |
+| --- | --- | --- |
+| `event.system.push(...)` у хуку `context` | пам'ять доходить до моделі | **невидимо** в UI |
+| `ctx.session.synthetic({ text })` | видиме повідомлення в сесії | потрапляє в історію і в контекст моделі |
+| `session.status` | лише `idle / retry / busy` | не можна задати свій текст |
+| `ctx.session.background` | переводить активні tool-виклики у фон | не UI-крок |
+| **tool** (`ctx.tool.transform`) | звичайний крок інструмента в сесії, з `progress` | викликає модель (або команда), не автоматичний хук |
+
+Висновок: API для довільного «кроку думки» немає. Найближчий підтримуваний еквівалент —
+**tool**: у плагіні зареєстровано `memory_search`, який під час виконання показує
+`progress: { status: "Згадую…" }` і повертає знайдені спогади. Автоматичне підвантаження
+залишається невидимим (це найкращий UX і нуль зайвих токенів), а сам факт використання
+пам'яті видно у відповіді моделі та в `/memory` (лічильник `use_count`).
