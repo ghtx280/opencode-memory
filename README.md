@@ -7,12 +7,13 @@
 OpenCode запам'ятовує факти про користувача, проєкти та попередні обговорення
 **автоматично**, і підвантажує в контекст лише релевантне поточному запиту — не всю історію.
 
-> **Статус: Етапи 1–4 завершено.** Працюють: SQLite-схема з міграціями, Global/Project memory,
+> **Статус: Етапи 1–5 завершено.** Працюють: SQLite-схема з міграціями, Global/Project memory,
 > FTS5-пошук, команда `/memory`, tool `memory_search` зі кроком «Згадую…», автоматичний
 > інжект релевантних спогадів, **Analyzer із ланцюжком моделей** (факти з розмови зберігаються
 > автоматично), **фонова індексація історії** (L1 сесії, L2 рішення/факти, L3 фрагменти) та
-> ієрархічний пошук із витягуванням оригінальних фрагментів. Далі — якість пам'яті (Етап 5).
-> Деталі: [`docs/architecture.md`](docs/architecture.md) §13–15.
+> ієрархічний пошук із витягуванням оригінальних фрагментів, **якість пам'яті** (semantic dedupe,
+> конфлікти, prune, бюджетні частки). Далі — фінальні тести й документація (Етап 6).
+> Деталі: [`docs/architecture.md`](docs/architecture.md) §13–16.
 
 ## Що вже працює
 
@@ -33,6 +34,10 @@ OpenCode запам'ятовує факти про користувача, пр�
 | Фонова індексація історії (L1/L2/L3), інкрементальна | ✅ |
 | Ієрархічний пошук + оригінальні фрагменти | ✅ |
 | /memory sessions, topics, reindex | ✅ |
+| Near-duplicate dedupe (Jaccard) + підвищення importance/confidence | ✅ |
+| Конфлікти з ключем, `/memory resolve`, історія рішень | ✅ |
+| `/memory prune` (dry-run/apply), захист використаних і важливих | ✅ |
+| Бюджетні частки memory/knowledge/originals | ✅ |
 
 ## Встановлення
 
@@ -52,8 +57,20 @@ bun install -g --trust @opencode/cli@2.3.2
       "package": "/шлях/до/opencode-memory",
       "options": {
         "database": { "path": "~/.local/share/opencode/memory/memory.db" },
-        "context": { "budgetTokens": 2000, "maxResults": 8 },
-        "quality": { "autoSave": true, "minImportance": 2 },
+        "context": {
+          "budgetTokens": 2000,
+          "maxResults": 8,
+          "shares": { "memory": 0.5, "knowledge": 0.35, "originals": 0.15 }
+        },
+        "quality": {
+          "autoSave": true,
+          "minImportance": 2,
+          "dedupeThreshold": 0.85,
+          "pruneAfterDays": 90,
+          "pruneMaxImportance": 2,
+          "autoPrune": false
+        },
+        "indexing": { "enabled": true, "batchSize": 8, "maxBatchesPerRun": 4, "fetchOriginals": true },
         "privacy": { "redact": true, "excludedSessions": [] },
         "logging": { "level": "info" }
       }
@@ -113,6 +130,9 @@ bun install -g --trust @opencode/cli@2.3.2
 /memory sessions            проіндексовані сесії (L1)
 /memory topics <query>      рішення та факти з минулих сесій (L2)
 /memory reindex [id|all]    переіндексувати поточну сесію або весь проєкт
+/memory conflicts           записи з однаковим ключем, але різним змістом
+/memory resolve <id>        лишити цей запис (--keep other — лишити альтернативу)
+/memory prune               dry-run застарілих (--days, --max-importance, --apply)
 /memory privacy             що саме йде назовні
 ```
 
@@ -120,7 +140,7 @@ bun install -g --trust @opencode/cli@2.3.2
 
 ```bash
 npm install
-npm run check        # typecheck + збірка + тести (83 тести)
+npm run check        # typecheck + збірка + тести (94 тести)
 bun test
 ```
 

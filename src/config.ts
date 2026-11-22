@@ -47,6 +47,11 @@ export interface MemoryConfig {
   readonly context: {
     readonly budgetTokens: number
     readonly maxResults: number
+    readonly shares: {
+      readonly memory: number
+      readonly knowledge: number
+      readonly originals: number
+    }
   }
   readonly indexing: {
     readonly enabled: boolean
@@ -62,6 +67,10 @@ export interface MemoryConfig {
   readonly quality: {
     readonly autoSave: boolean
     readonly minImportance: number
+    readonly dedupeThreshold: number
+    readonly pruneAfterDays: number
+    readonly pruneMaxImportance: number
+    readonly autoPrune: boolean
   }
   readonly privacy: {
     readonly redact: boolean
@@ -130,7 +139,11 @@ export const DEFAULT_CONFIG: MemoryConfig = {
     maxRetries: 1,
     maxInputChars: 2_000,
   },
-  context: { budgetTokens: 2_000, maxResults: 8 },
+  context: {
+    budgetTokens: 2_000,
+    maxResults: 8,
+    shares: { memory: 0.5, knowledge: 0.35, originals: 0.15 },
+  },
   indexing: {
     enabled: true,
     chunkChars: 1_200,
@@ -142,7 +155,14 @@ export const DEFAULT_CONFIG: MemoryConfig = {
     fetchOriginals: true,
     originalChars: 600,
   },
-  quality: { autoSave: true, minImportance: 2 },
+  quality: {
+    autoSave: true,
+    minImportance: 2,
+    dedupeThreshold: 0.85,
+    pruneAfterDays: 90,
+    pruneMaxImportance: 2,
+    autoPrune: false,
+  },
   privacy: { redact: true, excludedSessions: [], excludedCategories: [] },
   ui: { recallStep: "tool" },
   logging: { level: "info" },
@@ -259,6 +279,29 @@ function readChain(value: unknown, warn: Warn): readonly AnalyzerEntry[] {
   return chain
 }
 
+function readShares(value: unknown, warn: Warn): { memory: number; knowledge: number; originals: number } {
+  const fallback = DEFAULT_CONFIG.context.shares
+  if (value === undefined) return fallback
+  if (!isRecord(value)) {
+    warn(`"context.shares" must be an object; using defaults`)
+    return fallback
+  }
+  const read = (key: "memory" | "knowledge" | "originals"): number => {
+    const raw = value[key]
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) return fallback[key]
+    return raw
+  }
+  const memory = read("memory")
+  const knowledge = read("knowledge")
+  const originals = read("originals")
+  const sum = memory + knowledge + originals
+  if (sum <= 0) {
+    warn(`"context.shares" must have a positive sum; using defaults`)
+    return fallback
+  }
+  return { memory: memory / sum, knowledge: knowledge / sum, originals: originals / sum }
+}
+
 /**
  * Reads the plugin's `options` from `opencode.json` and applies defaults.
  * Invalid values never throw: they produce a warning and fall back to the default.
@@ -297,6 +340,7 @@ export function loadConfig(options: Record<string, unknown>, warn: Warn = () => 
     context: {
       budgetTokens: readNumber(context.budgetTokens, DEFAULT_CONFIG.context.budgetTokens, "context.budgetTokens", warn, 200),
       maxResults: readNumber(context.maxResults, DEFAULT_CONFIG.context.maxResults, "context.maxResults", warn, 1),
+      shares: readShares(context.shares, warn),
     },
     indexing: {
       enabled: readBoolean(indexing.enabled, DEFAULT_CONFIG.indexing.enabled, "indexing.enabled", warn),
@@ -341,6 +385,28 @@ export function loadConfig(options: Record<string, unknown>, warn: Warn = () => 
     quality: {
       autoSave: readBoolean(quality.autoSave, DEFAULT_CONFIG.quality.autoSave, "quality.autoSave", warn),
       minImportance: readNumber(quality.minImportance, DEFAULT_CONFIG.quality.minImportance, "quality.minImportance", warn, 1),
+      dedupeThreshold: readNumber(
+        quality.dedupeThreshold,
+        DEFAULT_CONFIG.quality.dedupeThreshold,
+        "quality.dedupeThreshold",
+        warn,
+        0,
+      ),
+      pruneAfterDays: readNumber(
+        quality.pruneAfterDays,
+        DEFAULT_CONFIG.quality.pruneAfterDays,
+        "quality.pruneAfterDays",
+        warn,
+        1,
+      ),
+      pruneMaxImportance: readNumber(
+        quality.pruneMaxImportance,
+        DEFAULT_CONFIG.quality.pruneMaxImportance,
+        "quality.pruneMaxImportance",
+        warn,
+        1,
+      ),
+      autoPrune: readBoolean(quality.autoPrune, DEFAULT_CONFIG.quality.autoPrune, "quality.autoPrune", warn),
     },
     privacy: {
       redact: readBoolean(privacy.redact, DEFAULT_CONFIG.privacy.redact, "privacy.redact", warn),

@@ -200,3 +200,40 @@ test("reindexes the current session or everything", async () => {
   expect(await runMemoryCommand("reindex ses_x", withReindex)).toBe("reindexed ses_x")
   expect(calls).toEqual(["ses_current", "all", "ses_x"])
 })
+
+test("lists and resolves conflicting memories", async () => {
+  const first = await deps.store.add({
+    scope: "global",
+    category: "technical",
+    content: "Deploys on Vercel",
+    key: "hosting",
+  })
+  const second = await deps.store.add({
+    scope: "global",
+    category: "technical",
+    content: "Deploys on Fly.io",
+    key: "hosting",
+  })
+
+  const conflicts = await runMemoryCommand("conflicts", deps)
+  expect(conflicts).toContain(`#${first.record.id}`)
+  expect(conflicts).toContain(`#${second.record.id}`)
+
+  const resolved = await runMemoryCommand(`resolve ${second.record.id}`, deps)
+  expect(resolved).toContain("Resolved")
+  expect(await runMemoryCommand("conflicts", deps)).toContain("No conflicting memories")
+})
+
+test("prunes stale memories in dry-run mode and with --apply", async () => {
+  const old = await deps.store.add({ scope: "global", category: "other", content: "stale note", importance: 1 })
+  db.run("UPDATE memories SET updated_at = ? WHERE id = ?", Date.now() - 200 * 86_400_000, old.record.id)
+
+  const dry = await runMemoryCommand("prune --days 90", deps)
+  expect(dry).toContain("Would prune")
+  expect(dry).toContain("stale note")
+  expect(deps.store.get(old.record.id)?.status).toBe("active")
+
+  const applied = await runMemoryCommand("prune --days 90 --apply", deps)
+  expect(applied).toContain("Pruned")
+  expect(deps.store.get(old.record.id)?.status).toBe("deleted")
+})

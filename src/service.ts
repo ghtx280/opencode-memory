@@ -148,6 +148,7 @@ export class MemoryService {
       chunks: knowledge.chunks,
       originals,
       budgetTokens: config.context.budgetTokens,
+      shares: config.context.shares,
     })
     if (block && hits.length > 0) {
       void store.touch(hits.map((hit) => hit.id)).catch(() => undefined)

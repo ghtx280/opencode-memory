@@ -23,6 +23,12 @@ export interface ContextInput {
   readonly chunks?: readonly ChunkHit[]
   readonly originals?: readonly OriginalExcerpt[]
   readonly budgetTokens: number
+  /** Fraction of the budget each level may use, in cumulative order. */
+  readonly shares?: {
+    readonly memory: number
+    readonly knowledge: number
+    readonly originals: number
+  }
 }
 
 function formatDate(value: number | null): string {
@@ -39,10 +45,15 @@ function formatDate(value: number | null): string {
 export function buildContextBlock(input: ContextInput): string | null {
   const lines: string[] = []
   let used = 0
+  const shares = input.shares ?? { memory: 1, knowledge: 0, originals: 0 }
+  const total = input.budgetTokens
+  const memoryCap = Math.max(1, Math.floor(total * shares.memory))
+  const knowledgeCap = Math.max(memoryCap, Math.floor(total * (shares.memory + shares.knowledge)))
+  const originalsCap = Math.max(knowledgeCap, Math.floor(total * (shares.memory + shares.knowledge + shares.originals)))
 
-  const push = (line: string): boolean => {
+  const push = (line: string, cap: number): boolean => {
     const cost = estimateTokens(line) + 1
-    if (used + cost > input.budgetTokens) return false
+    if (used + cost > cap) return false
     lines.push(line)
     used += cost
     return true
@@ -52,51 +63,57 @@ export function buildContextBlock(input: ContextInput): string | null {
   const global = memories.filter((hit) => hit.scope === "global")
   const project = memories.filter((hit) => hit.scope === "project")
 
-  if (global.length > 0) {
-    if (!push("Global memory (about the user, applies to every project):")) return null
-    for (const hit of global) if (!push(formatHit(hit))) break
+  if (shares.memory > 0 && global.length > 0) {
+    if (push("Global memory (about the user, applies to every project):", memoryCap)) {
+      for (const hit of global) if (!push(formatHit(hit), memoryCap)) break
+    }
   }
-  if (project.length > 0) {
-    if (!push("Project memory (this project only):")) return null
-    for (const hit of project) if (!push(formatHit(hit))) break
+  if (shares.memory > 0 && project.length > 0) {
+    if (push("Project memory (this project only):", memoryCap)) {
+      for (const hit of project) if (!push(formatHit(hit), memoryCap)) break
+    }
   }
 
   const topics = input.topics ?? []
-  if (topics.length > 0) {
-    if (!push("Decisions and facts from earlier sessions:")) return null
-    for (const topic of topics) {
-      const reason = topic.rationale ? ` — ${topic.rationale}` : ""
-      const source = topic.sessionId
-        ? ` [source: ${topic.sessionId}${topic.sourceMessageId ? `/${topic.sourceMessageId}` : ""}]`
-        : ""
-      if (!push(`- (${topic.kind}) ${topic.title}${reason}${source}`)) break
+  if (shares.knowledge > 0 && topics.length > 0) {
+    if (push("Decisions and facts from earlier sessions:", knowledgeCap)) {
+      for (const topic of topics) {
+        const reason = topic.rationale ? ` — ${topic.rationale}` : ""
+        const source = topic.sessionId
+          ? ` [source: ${topic.sessionId}${topic.sourceMessageId ? `/${topic.sourceMessageId}` : ""}]`
+          : ""
+        if (!push(`- (${topic.kind}) ${topic.title}${reason}${source}`, knowledgeCap)) break
+      }
     }
   }
 
   const sessions = input.sessions ?? []
-  if (sessions.length > 0) {
-    if (!push("Earlier sessions in this project:")) return null
-    for (const session of sessions) {
-      const title = session.title ?? "untitled"
-      const summary = session.summary ? `: ${session.summary}` : ""
-      if (!push(`- [${formatDate(session.updatedAt ?? session.createdAt)}] ${title}${summary} [source: ${session.sessionId}]`)) break
+  if (shares.knowledge > 0 && sessions.length > 0) {
+    if (push("Earlier sessions in this project:", knowledgeCap)) {
+      for (const session of sessions) {
+        const title = session.title ?? "untitled"
+        const summary = session.summary ? `: ${session.summary}` : ""
+        if (!push(`- [${formatDate(session.updatedAt ?? session.createdAt)}] ${title}${summary} [source: ${session.sessionId}]`, knowledgeCap)) break
+      }
     }
   }
 
   const chunks = input.chunks ?? []
-  if (chunks.length > 0) {
-    if (!push("Excerpts from earlier messages:")) return null
-    for (const chunk of chunks) {
-      const preview = chunk.preview ?? chunk.summary
-      if (!push(`- "${preview}" [source: ${chunk.sessionId}/${chunk.messageId}]`)) break
+  if (shares.knowledge > 0 && chunks.length > 0) {
+    if (push("Excerpts from earlier messages:", knowledgeCap)) {
+      for (const chunk of chunks) {
+        const preview = chunk.preview ?? chunk.summary
+        if (!push(`- "${preview}" [source: ${chunk.sessionId}/${chunk.messageId}]`, knowledgeCap)) break
+      }
     }
   }
 
   const originals = input.originals ?? []
-  if (originals.length > 0) {
-    if (!push("Original fragments:")) return null
-    for (const original of originals) {
-      if (!push(`- "${original.text}" [source: ${original.sessionId}/${original.messageId}]`)) break
+  if (shares.originals > 0 && originals.length > 0) {
+    if (push("Original fragments:", originalsCap)) {
+      for (const original of originals) {
+        if (!push(`- "${original.text}" [source: ${original.sessionId}/${original.messageId}]`, originalsCap)) break
+      }
     }
   }
 

@@ -42,7 +42,7 @@ export default Plugin.define({
 
     try {
       database = await openMemoryDatabase(config.database.path, log)
-      store = new MemoryStore(database, log)
+      store = new MemoryStore(database, log, undefined, { dedupeThreshold: config.quality.dedupeThreshold })
       queue = new WriteQueue(database, store, log)
       knowledge = new KnowledgeStore(database, log)
 
@@ -99,6 +99,19 @@ export default Plugin.define({
 
       // Recover writes that were queued before a restart.
       queue.kick()
+
+      if (config.quality.autoPrune) {
+        void store
+          .prune({
+            olderThanDays: config.quality.pruneAfterDays,
+            maxImportance: config.quality.pruneMaxImportance,
+            projectId,
+          })
+          .then((removed) => {
+            if (removed.length > 0) log.info("pruned stale memories", { count: removed.length })
+          })
+          .catch((error) => log.warn("automatic prune failed", { error: String(error) }))
+      }
     } catch (error) {
       setupError = error instanceof Error ? error.message : String(error)
       log.error("failed to initialise memory", { error: setupError })

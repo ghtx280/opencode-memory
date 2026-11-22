@@ -40,6 +40,20 @@ export function likePattern(value: string): string {
   return `%${escaped}%`
 }
 
+/**
+ * Jaccard similarity of two texts over their token sets.
+ * Used to catch near-duplicates that are not byte-identical.
+ */
+export function similarity(left: string, right: string): number {
+  const a = new Set(tokenize(left))
+  const b = new Set(tokenize(right))
+  if (a.size === 0 || b.size === 0) return 0
+  let intersection = 0
+  for (const token of a) if (b.has(token)) intersection++
+  const union = a.size + b.size - intersection
+  return union === 0 ? 0 : intersection / union
+}
+
 /** Rough token estimate used for the context budget. */
 export function estimateTokens(value: string): number {
   return Math.ceil(value.length / 4)

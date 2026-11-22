@@ -2,7 +2,7 @@ import type { Category } from "../config"
 import type { MemoryDatabase } from "../db/database"
 import type { SqlValue } from "../db/sqlite"
 import type { Logger } from "../logging"
-import { buildFtsQuery, contentHash, likePattern, normalizeContent, normalizeKey } from "./normalize"
+import { buildFtsQuery, contentHash, likePattern, normalizeContent, normalizeKey, similarity } from "./normalize"
 import type {
   AddMemoryInput,
   AddMemoryResult,
@@ -94,12 +94,38 @@ export type UpdateMemoryResult =
   | { readonly ok: true; readonly record: MemoryRecord }
   | { readonly ok: false; readonly reason: "not_found" | "duplicate" | "empty" }
 
+export interface MemoryStoreOptions {
+  /** Jaccard similarity at or above this value counts as a duplicate. 1 disables it. */
+  readonly dedupeThreshold?: number
+  /** How many live rows to compare for near-duplicates. */
+  readonly similarScanLimit?: number
+}
+
+export interface ResolveResult {
+  readonly ok: boolean
+  readonly superseded: readonly number[]
+}
+
+export interface PruneOptions {
+  readonly olderThanDays: number
+  readonly maxImportance: number
+  readonly projectId?: string | null
+  readonly dryRun?: boolean
+}
+
 export class MemoryStore {
+  private readonly dedupeThreshold: number
+  private readonly similarScanLimit: number
+
   constructor(
     private readonly db: MemoryDatabase,
     private readonly log: Logger,
     private readonly now: () => number = () => Date.now(),
-  ) {}
+    options: MemoryStoreOptions = {},
+  ) {
+    this.dedupeThreshold = options.dedupeThreshold ?? 0.85
+    this.similarScanLimit = options.similarScanLimit ?? 500
+  }
 
   get(id: number): MemoryRecord | undefined {
     const row = this.db.get<MemoryRow>("SELECT * FROM memories WHERE id = ?", id)
@@ -138,6 +164,37 @@ export class MemoryStore {
       if (existing) {
         this.log.debug("memory already stored", { id: existing.id })
         return { outcome: "duplicate", record: mapRow(existing) } as const
+      }
+
+      const nearDuplicate = this.findSimilar(content, scope, projectId)
+      if (nearDuplicate && input.action !== "update" && !input.supersedes) {
+        const mergedImportance = Math.max(nearDuplicate.importance, importance)
+        const mergedConfidence = Math.max(nearDuplicate.confidence, confidence)
+        this.db.run(
+          "UPDATE memories SET importance = ?, confidence = ?, updated_at = ? WHERE id = ?",
+          mergedImportance,
+          mergedConfidence,
+          timestamp,
+          nearDuplicate.id,
+        )
+        this.insertHistory(
+          nearDuplicate.id,
+          "updated",
+          nearDuplicate.content,
+          content,
+          "near-duplicate merged",
+          timestamp,
+        )
+        this.log.debug("near-duplicate memory merged", { id: nearDuplicate.id })
+        return {
+          outcome: "duplicate",
+          record: {
+            ...mapRow(nearDuplicate),
+            importance: mergedImportance,
+            confidence: mergedConfidence,
+            updatedAt: timestamp,
+          },
+        } as const
       }
 
       let status: "active" | "conflicted" = "active"
@@ -264,6 +321,145 @@ export class MemoryStore {
       this.insertHistory(id, "deleted", current.content, null, reason ?? null, timestamp)
     })
     return true
+  }
+
+  /** Conflicting memories grouped by their key, for /memory conflicts. */
+  listConflicts(projectId?: string | null): MemoryRecord[] {
+    const rows = projectId
+      ? this.db.all<MemoryRow>(
+          `SELECT * FROM memories
+            WHERE status IN ('active','conflicted') AND key IS NOT NULL
+              AND (scope = 'global' OR project_id = ?)
+            ORDER BY key, updated_at DESC`,
+          projectId,
+        )
+      : this.db.all<MemoryRow>(
+          `SELECT * FROM memories
+            WHERE status IN ('active','conflicted') AND key IS NOT NULL
+            ORDER BY key, updated_at DESC`,
+        )
+
+    const groups = new Map<string, MemoryRow[]>()
+    for (const row of rows) {
+      const groupKey = `${row.scope}|${row.project_id ?? ""}|${row.key ?? ""}`
+      const group = groups.get(groupKey)
+      if (group) group.push(row)
+      else groups.set(groupKey, [row])
+    }
+
+    const conflicts: MemoryRow[] = []
+    for (const group of groups.values()) if (group.length > 1) conflicts.push(...group)
+    return conflicts.map(mapRow)
+  }
+
+  /**
+   * Resolves a conflict by keeping one memory and superseding the others with the same key.
+   * `keep: "other"` keeps the newest alternative instead of the given record.
+   */
+  async resolve(id: number, keep: "this" | "other" = "this"): Promise<ResolveResult> {
+    const current = this.get(id)
+    if (!current || !current.key || current.status === "deleted" || current.status === "superseded") {
+      return { ok: false, superseded: [] }
+    }
+
+    const alternatives = this.db.all<MemoryRow>(
+      `SELECT * FROM memories
+        WHERE scope = ? AND IFNULL(project_id,'') = ? AND key = ?
+          AND status IN ('active','conflicted') AND id <> ?
+        ORDER BY updated_at DESC`,
+      current.scope,
+      current.projectId ?? "",
+      current.key,
+      id,
+    )
+
+    if (keep === "other" && alternatives.length === 0) return { ok: false, superseded: [] }
+
+    const timestamp = this.now()
+    const superseded: number[] = []
+
+    await this.db.tx(() => {
+      if (keep === "other") {
+        const chosen = alternatives[0]
+        if (!chosen) return
+        this.db.run("UPDATE memories SET status = 'superseded', updated_at = ? WHERE id = ?", timestamp, id)
+        this.insertHistory(id, "superseded", current.content, chosen.content, "conflict resolved in favour of another memory", timestamp)
+        superseded.push(id)
+        for (const row of alternatives) {
+          if (row.id === chosen.id) {
+            if (row.status !== "active") {
+              this.db.run("UPDATE memories SET status = 'active', updated_at = ? WHERE id = ?", timestamp, row.id)
+              this.insertHistory(row.id, "restored", row.content, row.content, "conflict resolved", timestamp)
+            }
+            continue
+          }
+          this.db.run("UPDATE memories SET status = 'superseded', updated_at = ? WHERE id = ?", timestamp, row.id)
+          this.insertHistory(row.id, "superseded", row.content, chosen.content, "conflict resolved", timestamp)
+          superseded.push(row.id)
+        }
+        return
+      }
+
+      if (current.status !== "active") {
+        this.db.run("UPDATE memories SET status = 'active', updated_at = ? WHERE id = ?", timestamp, id)
+        this.insertHistory(id, "restored", current.content, current.content, "conflict resolved", timestamp)
+      }
+      for (const row of alternatives) {
+        this.db.run("UPDATE memories SET status = 'superseded', updated_at = ? WHERE id = ?", timestamp, row.id)
+        this.insertHistory(row.id, "superseded", row.content, current.content, "conflict resolved", timestamp)
+        superseded.push(row.id)
+      }
+    })
+
+    return { ok: true, superseded }
+  }
+
+  /**
+   * Soft-deletes old, never-used, low-importance memories.
+   * Returns the matching records; with `dryRun` nothing is deleted.
+   */
+  async prune(options: PruneOptions): Promise<MemoryRecord[]> {
+    const cutoff = this.now() - Math.max(1, options.olderThanDays) * 86_400_000
+    const rows = this.db.all<MemoryRow>(
+      `SELECT * FROM memories
+        WHERE status IN ('active','conflicted')
+          AND updated_at < ? AND importance <= ? AND use_count = 0
+          AND (scope = 'global' OR project_id = ?)
+        ORDER BY updated_at ASC LIMIT 200`,
+      cutoff,
+      Math.max(1, Math.min(5, options.maxImportance)),
+      options.projectId ?? "",
+    )
+    if (options.dryRun) return rows.map(mapRow)
+
+    const removed: MemoryRecord[] = []
+    for (const row of rows) {
+      const ok = await this.remove(row.id, `prune: unused since ${new Date(cutoff).toISOString().slice(0, 10)}`)
+      if (ok) removed.push(mapRow(row))
+    }
+    return removed
+  }
+
+  private findSimilar(content: string, scope: Scope, projectId: string | null): MemoryRow | undefined {
+    if (this.dedupeThreshold >= 1) return undefined
+    const rows = this.db.all<MemoryRow>(
+      `SELECT * FROM memories
+        WHERE scope = ? AND IFNULL(project_id,'') = ? AND status IN ('active','conflicted')
+        LIMIT ?`,
+      scope,
+      projectId ?? "",
+      this.similarScanLimit,
+    )
+    let best: MemoryRow | undefined
+    let bestScore = 0
+    for (const row of rows) {
+      const score = similarity(content, row.content)
+      if (score > bestScore) {
+        bestScore = score
+        best = row
+      }
+    }
+    return bestScore >= this.dedupeThreshold ? best : undefined
   }
 
   async touch(ids: readonly number[]): Promise<void> {

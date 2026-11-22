@@ -49,10 +49,14 @@ const HELP = [
   "  /memory sessions            indexed sessions (L1)",
   "  /memory topics <query>      decisions and facts from earlier sessions (L2)",
   "  /memory reindex [id|all]    re-index the current session or the whole project",
+  "  /memory conflicts           memories with the same key but different content",
+  "  /memory resolve <id>        keep this memory and supersede the alternatives (--keep other)",
+  "  /memory prune               dry-run stale unused memories (--days, --max-importance, --apply)",
   "  /memory privacy             what leaves this machine",
 ].join("\n")
 
-const FLAG_NAMES = new Set(["scope", "category", "limit", "importance", "key", "status"])
+const FLAG_NAMES = new Set(["scope", "category", "limit", "importance", "key", "status", "keep", "days", "max-importance"])
+const BOOLEAN_FLAGS = new Set(["apply"])
 
 export function parseCommand(text: string): ParsedCommand {
   const tokens = text.trim().split(/\s+/).filter((token) => token !== "")
@@ -63,6 +67,10 @@ export function parseCommand(text: string): ParsedCommand {
     if (token.startsWith("--")) {
       const [rawName, inline] = token.slice(2).split("=", 2)
       const name = (rawName ?? "").toLowerCase()
+      if (BOOLEAN_FLAGS.has(name)) {
+        flags[name] = "true"
+        continue
+      }
       if (!FLAG_NAMES.has(name)) continue
       if (inline !== undefined) {
         flags[name] = inline
@@ -322,6 +330,48 @@ export async function runMemoryCommand(text: string, deps: MemoryCommandDeps): P
         if (!deps.reindex) return "Reindexing is unavailable."
         const target = command.args[0] ?? deps.sessionId ?? "all"
         return deps.reindex(target === "all" ? "all" : target)
+      }
+
+      case "conflicts": {
+        const conflicts = store.listConflicts(projectId)
+        if (conflicts.length === 0) return "No conflicting memories."
+        return [
+          `${conflicts.length} conflicting memories:`,
+          ...conflicts.map((record) => `#${record.id} [${record.scope}/${record.category}] key=${record.key ?? "-"} ${record.content}`),
+          "",
+          "Use /memory resolve <id> to keep one (--keep other keeps the newest alternative).",
+        ].join("\n")
+      }
+
+      case "resolve": {
+        const id = Number.parseInt(command.args[0] ?? "", 10)
+        if (!Number.isFinite(id)) return "Usage: /memory resolve <id> [--keep other]"
+        const keep = command.flags.keep === "other" ? "other" : "this"
+        const result = await store.resolve(id, keep)
+        if (!result.ok) return `Cannot resolve #${id}: not found, deleted, or has no key.`
+        return `Resolved #${id}: superseded ${result.superseded.length} memories${
+          result.superseded.length > 0 ? ` (${result.superseded.map((value) => `#${value}`).join(", ")})` : ""
+        }.`
+      }
+
+      case "prune": {
+        const days = Number.parseInt(command.flags.days ?? "", 10)
+        const maxImportance = Number.parseInt(command.flags["max-importance"] ?? "", 10)
+        const dryRun = command.flags.apply !== "true"
+        const removed = await store.prune({
+          olderThanDays: Number.isFinite(days) && days > 0 ? days : config.quality.pruneAfterDays,
+          maxImportance:
+            Number.isFinite(maxImportance) && maxImportance > 0 ? maxImportance : config.quality.pruneMaxImportance,
+          projectId,
+          dryRun,
+        })
+        if (removed.length === 0) return "Nothing to prune."
+        return [
+          dryRun
+            ? `Would prune ${removed.length} stale memories (run with --apply to delete):`
+            : `Pruned ${removed.length} stale memories:`,
+          ...removed.map((record) => `#${record.id} [${record.scope}/${record.category}] ★${record.importance} ${record.content}`),
+        ].join("\n")
       }
 
       case "privacy":
