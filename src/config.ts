@@ -52,6 +52,12 @@ export interface MemoryConfig {
     readonly enabled: boolean
     readonly chunkChars: number
     readonly maxMessagesPerSession: number
+    readonly batchSize: number
+    readonly maxBatchesPerRun: number
+    readonly minMessages: number
+    readonly maxCharsPerMessage: number
+    readonly fetchOriginals: boolean
+    readonly originalChars: number
   }
   readonly quality: {
     readonly autoSave: boolean
@@ -125,7 +131,17 @@ export const DEFAULT_CONFIG: MemoryConfig = {
     maxInputChars: 2_000,
   },
   context: { budgetTokens: 2_000, maxResults: 8 },
-  indexing: { enabled: true, chunkChars: 1_200, maxMessagesPerSession: 200 },
+  indexing: {
+    enabled: true,
+    chunkChars: 1_200,
+    maxMessagesPerSession: 200,
+    batchSize: 8,
+    maxBatchesPerRun: 4,
+    minMessages: 2,
+    maxCharsPerMessage: 1_200,
+    fetchOriginals: true,
+    originalChars: 600,
+  },
   quality: { autoSave: true, minImportance: 2 },
   privacy: { redact: true, excludedSessions: [], excludedCategories: [] },
   ui: { recallStep: "tool" },
@@ -291,6 +307,35 @@ export function loadConfig(options: Record<string, unknown>, warn: Warn = () => 
         "indexing.maxMessagesPerSession",
         warn,
         10,
+      ),
+      batchSize: readNumber(indexing.batchSize, DEFAULT_CONFIG.indexing.batchSize, "indexing.batchSize", warn, 1),
+      maxBatchesPerRun: readNumber(
+        indexing.maxBatchesPerRun,
+        DEFAULT_CONFIG.indexing.maxBatchesPerRun,
+        "indexing.maxBatchesPerRun",
+        warn,
+        1,
+      ),
+      minMessages: readNumber(indexing.minMessages, DEFAULT_CONFIG.indexing.minMessages, "indexing.minMessages", warn, 1),
+      maxCharsPerMessage: readNumber(
+        indexing.maxCharsPerMessage,
+        DEFAULT_CONFIG.indexing.maxCharsPerMessage,
+        "indexing.maxCharsPerMessage",
+        warn,
+        200,
+      ),
+      fetchOriginals: readBoolean(
+        indexing.fetchOriginals,
+        DEFAULT_CONFIG.indexing.fetchOriginals,
+        "indexing.fetchOriginals",
+        warn,
+      ),
+      originalChars: readNumber(
+        indexing.originalChars,
+        DEFAULT_CONFIG.indexing.originalChars,
+        "indexing.originalChars",
+        warn,
+        100,
       ),
     },
     quality: {

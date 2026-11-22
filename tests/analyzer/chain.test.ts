@@ -27,7 +27,7 @@ test("falls through to the next link when the first fails", async () => {
 
   const result = await chain.analyze({ system: "s", user: "u", combined: "c" })
   expect(result?.label).toBe("second")
-  expect(result?.analysis.write.facts).toHaveLength(1)
+  expect(result?.value.write.facts).toHaveLength(1)
   expect(calls).toEqual(["first", "second"])
 })
 

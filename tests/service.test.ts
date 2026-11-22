@@ -6,6 +6,7 @@ import type { AnalyzerChain } from "../src/analyzer/chain"
 import type { Analysis } from "../src/analyzer/schema"
 import { loadConfig } from "../src/config"
 import { openMemoryDatabase, type MemoryDatabase } from "../src/db/database"
+import { KnowledgeStore } from "../src/indexing/knowledge"
 import { silentLogger } from "../src/logging"
 import { MemoryStore } from "../src/memory/store"
 import { WriteQueue } from "../src/queue/writer"
@@ -15,11 +16,13 @@ let directory: string
 let db: MemoryDatabase
 let store: MemoryStore
 let queue: WriteQueue
+let knowledge: KnowledgeStore
 
 beforeAll(async () => {
   directory = mkdtempSync(join(tmpdir(), "opencode-memory-service-"))
   db = await openMemoryDatabase(join(directory, "memory.db"), silentLogger())
   store = new MemoryStore(db, silentLogger())
+  knowledge = new KnowledgeStore(db, silentLogger())
 })
 
 afterAll(() => {
@@ -32,6 +35,10 @@ beforeEach(() => {
   db.run("DELETE FROM memories")
   db.run("DELETE FROM memory_history")
   db.run("DELETE FROM pending_writes")
+  db.run("DELETE FROM sessions")
+  db.run("DELETE FROM topics")
+  db.run("DELETE FROM chunks")
+  db.run("DELETE FROM indexed_messages")
   queue = new WriteQueue(db, store, silentLogger(), { maxAttempts: 3 })
 })
 
@@ -39,20 +46,26 @@ function fakeChain(result: Analysis | null, counter = { calls: 0 }): AnalyzerCha
   return {
     analyze: async () => {
       counter.calls++
-      return result ? { analysis: result, index: 0, label: "fake" } : null
+      return result ? { value: result, index: 0, label: "fake" } : null
     },
     status: () => [],
   } as unknown as AnalyzerChain
 }
 
-function serviceWith(chain: AnalyzerChain, overrides: Record<string, unknown> = {}): MemoryService {
+function serviceWith(
+  chain: AnalyzerChain,
+  overrides: Record<string, unknown> = {},
+  extra: { readOriginal?: (sessionId: string, messageId: string) => Promise<string | null> } = {},
+): MemoryService {
   return new MemoryService({
     store,
     chain,
     queue,
+    knowledge,
     config: loadConfig({ analyzer: { timeoutMs: 1_000 }, ...overrides }),
     log: silentLogger(),
     projectId: "proj-1",
+    ...extra,
   })
 }
 
@@ -179,4 +192,65 @@ test("skips low-importance facts", async () => {
   await service.buildInjection({ sessionID: "ses_1", messages: messages("I had coffee") })
   await settle()
   expect(store.list({ scope: "global" })).toHaveLength(0)
+})
+
+test("adds decisions, sessions and excerpts from the knowledge index", async () => {
+  knowledge.upsertSession({ sessionId: "ses_old", projectId: "proj-1", title: "Database migration" })
+  await knowledge.replaceMessageKnowledge(
+    "ses_old",
+    "proj-1",
+    "msg_old",
+    0,
+    "user",
+    [{ summary: "Discussed the Kysely migration", preview: "We decided to migrate to Kysely", start: 0, end: 33 }],
+    [
+      {
+        title: "Project migrates from Prisma to Kysely",
+        kind: "decision",
+        rationale: "type safety",
+        sourceMessageId: "msg_old",
+      },
+    ],
+  )
+
+  const chain = fakeChain(
+    analysis({ retrieve: { needed: true, queries: [{ query: "Kysely migration", scope: "project" }] } }),
+  )
+  const service = serviceWith(chain)
+  const block = await service.buildInjection({
+    sessionID: "ses_new",
+    messages: messages("What did we decide about the database layer?"),
+  })
+
+  expect(block).toContain("Decisions and facts from earlier sessions")
+  expect(block).toContain("Project migrates from Prisma to Kysely")
+  expect(block).toContain("Earlier sessions in this project")
+  expect(block).toContain("Database migration")
+  expect(block).toContain("Excerpts from earlier messages")
+})
+
+test("fetches original fragments for the best excerpts", async () => {
+  const original = "We decided to migrate to Kysely because Prisma types were too slow for us."
+  knowledge.upsertSession({ sessionId: "ses_old", projectId: "proj-1", title: "Database migration" })
+  await knowledge.replaceMessageKnowledge(
+    "ses_old",
+    "proj-1",
+    "msg_old",
+    0,
+    "user",
+    [{ summary: "Kysely decision", preview: "We decided to migrate…", start: 0, end: original.length }],
+    [],
+  )
+
+  const chain = fakeChain(
+    analysis({ retrieve: { needed: true, queries: [{ query: "Kysely migration", scope: "project" }] } }),
+  )
+  const service = serviceWith(chain, {}, { readOriginal: async () => original })
+  const block = await service.buildInjection({
+    sessionID: "ses_new",
+    messages: messages("Remind me why we picked Kysely?"),
+  })
+
+  expect(block).toContain("Original fragments")
+  expect(block).toContain("because Prisma types were too slow")
 })

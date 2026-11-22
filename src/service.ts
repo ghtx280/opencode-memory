@@ -2,8 +2,10 @@ import type { Analysis, AnalyzerQuery } from "./analyzer/schema"
 import type { AnalyzerChain, ChainResult } from "./analyzer/chain"
 import { buildPrompts } from "./analyzer/prompt"
 import type { MemoryConfig } from "./config"
-import { buildMemoryBlock } from "./context/builder"
+import { buildContextBlock, type OriginalExcerpt } from "./context/builder"
+import type { ChunkHit, KnowledgeStore, SessionHit, TopicHit } from "./indexing/knowledge"
 import { redactText, type Logger } from "./logging"
+import { lastUserMessage } from "./messages"
 import type { WriteQueue } from "./queue/writer"
 import type { MemoryStore } from "./memory/store"
 import type { SearchHit } from "./memory/types"
@@ -12,9 +14,12 @@ export interface MemoryServiceDeps {
   readonly store: MemoryStore
   readonly chain: AnalyzerChain
   readonly queue: WriteQueue
+  readonly knowledge: KnowledgeStore
   readonly config: MemoryConfig
   readonly log: Logger
   readonly projectId: string | null
+  /** Reads the original message text from OpenCode storage. */
+  readonly readOriginal?: (sessionId: string, messageId: string) => Promise<string | null>
   readonly now?: () => number
 }
 
@@ -31,32 +36,6 @@ export interface ServiceDiagnostics {
 }
 
 const ANALYSIS_TTL_MS = 5 * 60_000
-
-function textOf(message: unknown): string {
-  if (!message || typeof message !== "object") return ""
-  const record = message as { role?: string; content?: unknown }
-  if (typeof record.content === "string") return record.content
-  if (!Array.isArray(record.content)) return ""
-  return record.content
-    .map((part) => {
-      if (!part || typeof part !== "object") return ""
-      const value = part as { type?: string; text?: unknown }
-      return value.type === "text" && typeof value.text === "string" ? value.text : ""
-    })
-    .filter((value) => value !== "")
-    .join(" ")
-    .trim()
-}
-
-function lastUserMessage(messages: readonly unknown[]): { id?: string; text: string } | undefined {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]
-    if (!message || typeof message !== "object") continue
-    if ((message as { role?: string }).role !== "user") continue
-    return { id: (message as { id?: string }).id, text: textOf(message) }
-  }
-  return undefined
-}
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
   return new Promise((resolve) => {
@@ -131,14 +110,14 @@ export class MemoryService {
     }
 
     if (analysis) {
-      this.applyWrites(analysis.analysis, sessionID, user.id)
+      this.applyWrites(analysis.value, sessionID, user.id)
     } else {
       this.lastAnalysisError = "analyzer unavailable"
       log.debug("analyzer unavailable; using local keyword recall", { sessionID })
     }
 
-    const queries: readonly AnalyzerQuery[] = analysis?.analysis.retrieve.needed
-      ? analysis.analysis.retrieve.queries
+    const queries: readonly AnalyzerQuery[] = analysis?.value.retrieve.needed
+      ? analysis.value.retrieve.queries
       : []
 
     let hits: SearchHit[]
@@ -159,12 +138,87 @@ export class MemoryService {
       if (!oldest.done) this.injected.delete(oldest.value)
     }
 
-    const block = buildMemoryBlock(hits, config.context.budgetTokens)
+    const knowledge = analysis && queries.length > 0 && projectId ? this.searchKnowledge(queries) : { topics: [], sessions: [], chunks: [] }
+    const originals = await this.fetchOriginals(knowledge.chunks)
+
+    const block = buildContextBlock({
+      memories: hits,
+      topics: knowledge.topics,
+      sessions: knowledge.sessions,
+      chunks: knowledge.chunks,
+      originals,
+      budgetTokens: config.context.budgetTokens,
+    })
     if (block && hits.length > 0) {
       void store.touch(hits.map((hit) => hit.id)).catch(() => undefined)
-      log.debug("injected memory", { sessionID, count: hits.length, source: analysis ? "analyzer" : "fallback" })
+      log.debug("injected memory", {
+        sessionID,
+        memories: hits.length,
+        topics: knowledge.topics.length,
+        sessions: knowledge.sessions.length,
+        chunks: knowledge.chunks.length,
+        originals: originals.length,
+        source: analysis ? "analyzer" : "fallback",
+      })
     }
     return block
+  }
+
+  private searchKnowledge(queries: readonly AnalyzerQuery[]): {
+    topics: TopicHit[]
+    sessions: SessionHit[]
+    chunks: ChunkHit[]
+  } {
+    const { knowledge, projectId } = this.deps
+    const topics = new Map<number, TopicHit>()
+    const sessions = new Map<string, SessionHit>()
+    const chunks = new Map<number, ChunkHit>()
+    if (!projectId) return { topics: [], sessions: [], chunks: [] }
+
+    for (const query of queries) {
+      for (const topic of knowledge.searchTopics(query.query, projectId, 4)) topics.set(topic.id, topic)
+      for (const session of knowledge.searchSessions(query.query, projectId, 2)) sessions.set(session.sessionId, session)
+      for (const chunk of knowledge.searchChunks(query.query, projectId, 4)) chunks.set(chunk.id, chunk)
+    }
+
+    return {
+      topics: [...topics.values()].slice(0, 6),
+      sessions: [...sessions.values()].slice(0, 3),
+      chunks: [...chunks.values()].slice(0, 5),
+    }
+  }
+
+  /**
+   * Fetches original fragments for the best chunks when their preview is only a
+   * shortened version. This is the "original sessions" level of the hierarchy.
+   */
+  private async fetchOriginals(chunks: readonly ChunkHit[]): Promise<OriginalExcerpt[]> {
+    const { config, readOriginal, log } = this.deps
+    if (!config.indexing.fetchOriginals || !readOriginal) return []
+    const picked = [...chunks].sort((a, b) => a.score - b.score).slice(0, 2)
+    const seen = new Set<string>()
+    const result: OriginalExcerpt[] = []
+
+    for (const chunk of picked) {
+      if (seen.has(chunk.messageId)) continue
+      seen.add(chunk.messageId)
+      try {
+        const original = await readOriginal(chunk.sessionId, chunk.messageId)
+        if (!original) continue
+        const start = chunk.startOffset ?? 0
+        const end = chunk.endOffset ?? Math.min(original.length, start + config.indexing.originalChars)
+        const slice = original.slice(start, Math.max(end, start + 1)).trim()
+        if (slice === "") continue
+        const text = slice.length > config.indexing.originalChars
+          ? `${slice.slice(0, config.indexing.originalChars - 1)}…`
+          : slice
+        result.push({ sessionId: chunk.sessionId, messageId: chunk.messageId, text })
+      } catch (error) {
+        log.debug("failed to read an original fragment", { error: String(error) })
+      }
+    }
+
+    return result
   }
 
   diagnostics(): ServiceDiagnostics {
@@ -194,8 +248,8 @@ export class MemoryService {
           sessionID,
           messageID,
           link: result.label,
-          facts: result.analysis.write.facts.length,
-          queries: result.analysis.retrieve.queries.length,
+          facts: result.value.write.facts.length,
+          queries: result.value.retrieve.queries.length,
         })
       }
       return result

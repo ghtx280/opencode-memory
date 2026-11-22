@@ -5,8 +5,11 @@ import { runMemoryCommand } from "./commands/memory"
 import { loadConfig } from "./config"
 import { buildMemoryBlock } from "./context/builder"
 import { openMemoryDatabase, type MemoryDatabase } from "./db/database"
+import { Indexer } from "./indexing/indexer"
+import { KnowledgeStore } from "./indexing/knowledge"
 import { createLogger } from "./logging"
 import { MemoryStore } from "./memory/store"
+import { messageText, toIndexableMessages } from "./messages"
 import { WriteQueue } from "./queue/writer"
 import { MemoryService } from "./service"
 
@@ -32,6 +35,8 @@ export default Plugin.define({
     let database: MemoryDatabase | undefined
     let store: MemoryStore | undefined
     let queue: WriteQueue | undefined
+    let knowledge: KnowledgeStore | undefined
+    let indexer: Indexer | undefined
     let service: MemoryService | undefined
     let setupError: string | undefined
 
@@ -39,6 +44,7 @@ export default Plugin.define({
       database = await openMemoryDatabase(config.database.path, log)
       store = new MemoryStore(database, log)
       queue = new WriteQueue(database, store, log)
+      knowledge = new KnowledgeStore(database, log)
 
       const entries: ChainEntry[] = config.analyzer.chain.map((entry) => ({
         entry,
@@ -52,7 +58,44 @@ export default Plugin.define({
         maxRetries: config.analyzer.maxRetries,
         log,
       })
-      service = new MemoryService({ store, chain, queue, config, log, projectId })
+
+      const originals = new Map<string, { at: number; messages: readonly unknown[] }>()
+      const readOriginal = async (sessionId: string, messageId: string): Promise<string | null> => {
+        const cached = originals.get(sessionId)
+        const now = Date.now()
+        const messages =
+          cached && now - cached.at < 30_000 ? cached.messages : await ctx.session.context({ sessionID: sessionId })
+        originals.set(sessionId, { at: now, messages })
+        if (originals.size > 20) {
+          const oldest = originals.keys().next()
+          if (!oldest.done) originals.delete(oldest.value)
+        }
+        const message = messages.find((entry) => (entry as { id?: string }).id === messageId)
+        return message ? messageText(message) : null
+      }
+
+      indexer = new Indexer({
+        knowledge,
+        chain,
+        config,
+        log,
+        readSession: async (sessionID) => {
+          const info = await ctx.session.get({ sessionID })
+          const messages = await ctx.session.context({ sessionID })
+          return {
+            sessionId: sessionID,
+            projectId: info.projectID,
+            title: info.title ?? null,
+            parentId: info.parentID ?? null,
+            forkOf: info.fork?.sessionID ?? null,
+            agent: info.agent ?? null,
+            model: info.model ? `${info.model.providerID}/${info.model.id}` : null,
+            messages: toIndexableMessages(messages),
+          }
+        },
+      })
+
+      service = new MemoryService({ store, chain, queue, knowledge, config, log, projectId, readOriginal })
 
       // Recover writes that were queued before a restart.
       queue.kick()
@@ -61,7 +104,7 @@ export default Plugin.define({
       log.error("failed to initialise memory", { error: setupError })
     }
 
-    if (!store || !service || !queue) {
+    if (!store || !service || !queue || !knowledge || !indexer) {
       await ctx.command.transform((editor) => {
         editor.add({
           name: "memory",
@@ -79,6 +122,26 @@ export default Plugin.define({
 
     const activeStore = store
     const activeService = service
+    const activeKnowledge = knowledge
+    const activeIndexer = indexer
+
+    const reindex = async (target: string | "all"): Promise<string> => {
+      if (target !== "all") {
+        const stats = await activeIndexer.indexSession(target, { force: true })
+        return `Reindexed ${target}: ${stats.indexed} messages, ${stats.chunks} fragments, ${stats.topics} topics${
+          stats.failed > 0 ? `, ${stats.failed} batches used local summaries` : ""
+        }.`
+      }
+      const page = await ctx.session.list({ directory: ctx.location.directory, limit: 50 })
+      let sessions = 0
+      let messages = 0
+      for (const session of page.data) {
+        const stats = await activeIndexer.indexSession(session.id, { force: true })
+        if (stats.indexed > 0) sessions++
+        messages += stats.indexed
+      }
+      return `Reindexed ${sessions} sessions (${messages} messages).`
+    }
 
     await ctx.command.transform((editor) => {
       editor.add({
@@ -91,6 +154,9 @@ export default Plugin.define({
             projectId,
             databasePath: config.database.path,
             diagnostics: () => activeService.diagnostics(),
+            knowledge: activeKnowledge,
+            sessionId: sessionID,
+            reindex,
           })
           await ctx.session.synthetic({ sessionID, text })
         },
@@ -159,6 +225,13 @@ export default Plugin.define({
       } catch (error) {
         log.warn("memory injection failed", { error: error instanceof Error ? error.message : String(error) })
       }
+    })
+
+    await ctx.session.hook("experimental.idle", (event) => {
+      if (!config.indexing.enabled) return
+      void activeIndexer.indexSession(event.sessionID).catch((error) => {
+        log.warn("background indexing failed", { error: error instanceof Error ? error.message : String(error) })
+      })
     })
 
     log.info("memory ready", {

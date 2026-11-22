@@ -216,4 +216,20 @@ CREATE TABLE kv (
 );
 `,
   },
+  {
+    version: 2,
+    name: "session metadata for indexing",
+    sql: `
+ALTER TABLE sessions ADD COLUMN parent_id TEXT;
+ALTER TABLE sessions ADD COLUMN fork_of TEXT;
+ALTER TABLE sessions ADD COLUMN agent TEXT;
+ALTER TABLE sessions ADD COLUMN model TEXT;
+
+CREATE INDEX idx_sessions_parent ON sessions(parent_id);
+CREATE INDEX idx_sessions_project_updated ON sessions(project_id, updated_at);
+
+CREATE INDEX idx_topics_message ON topics(session_id, source_message_id);
+CREATE INDEX idx_chunks_message ON chunks(session_id, message_id);
+`,
+  },
 ]

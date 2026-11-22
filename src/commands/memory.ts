@@ -1,6 +1,7 @@
 import { GLOBAL_CATEGORIES, PROJECT_CATEGORIES, type Category, type MemoryConfig } from "../config"
 import type { MemoryStore } from "../memory/store"
 import type { MemoryFilter, MemoryRecord, Scope } from "../memory/types"
+import type { KnowledgeStore } from "../indexing/knowledge"
 
 export interface MemoryCommandDeps {
   readonly store: MemoryStore
@@ -8,6 +9,9 @@ export interface MemoryCommandDeps {
   readonly projectId: string | null
   readonly databasePath: string
   readonly diagnostics?: () => ServiceDiagnosticsLike
+  readonly knowledge?: KnowledgeStore
+  readonly sessionId?: string
+  readonly reindex?: (target: string | "all") => Promise<string>
 }
 
 /** Structural type so the command layer does not import the service. */
@@ -42,6 +46,9 @@ const HELP = [
   "  /memory delete <id>         soft-delete a memory",
   "  /memory forget <query>      delete every memory matching a query",
   "  /memory analyzer            model chain and its health",
+  "  /memory sessions            indexed sessions (L1)",
+  "  /memory topics <query>      decisions and facts from earlier sessions (L2)",
+  "  /memory reindex [id|all]    re-index the current session or the whole project",
   "  /memory privacy             what leaves this machine",
 ].join("\n")
 
@@ -187,6 +194,7 @@ export async function runMemoryCommand(text: string, deps: MemoryCommandDeps): P
 
       case "stats": {
         const stats = store.stats(projectId)
+        const indexStats = deps.knowledge && projectId ? deps.knowledge.stats(projectId) : undefined
         const categories = Object.entries(stats.byCategory)
           .sort((a, b) => b[1] - a[1])
           .map(([name, count]) => `${name}: ${count}`)
@@ -198,6 +206,11 @@ export async function runMemoryCommand(text: string, deps: MemoryCommandDeps): P
           `  by category: ${categories || "-"}`,
           `  oldest ${formatDate(stats.oldest)} · newest ${formatDate(stats.newest)}`,
           `  database: ${deps.databasePath}`,
+          ...(indexStats
+            ? [
+                `  index: ${indexStats.sessions} sessions · ${indexStats.topics} topics · ${indexStats.chunks} fragments · ${indexStats.indexedMessages} messages`,
+              ]
+            : []),
           ...formatDiagnostics(deps),
         ].join("\n")
       }
@@ -271,6 +284,45 @@ export async function runMemoryCommand(text: string, deps: MemoryCommandDeps): P
           ),
           ...formatDiagnostics(deps),
         ].join("\n")
+
+      case "sessions": {
+        if (!deps.knowledge || !projectId) return "Session index is unavailable."
+        const limit = parseLimit(command.flags.limit, 10)
+        const sessions = deps.knowledge.listSessions(projectId, limit)
+        if (sessions.length === 0) return "No indexed sessions yet. They are indexed after a session goes idle."
+        return [
+          `${sessions.length} indexed sessions:`,
+          ...sessions.map((session) => {
+            const title = session.title ?? "untitled"
+            const summary = session.summary ? ` — ${session.summary.slice(0, 140)}` : ""
+            return `- ${session.sessionId} [${formatDate(session.updatedAt ?? session.createdAt)}] ${title}${summary}`
+          }),
+        ].join("\n")
+      }
+
+      case "topics": {
+        if (!deps.knowledge || !projectId) return "Knowledge index is unavailable."
+        const query = command.args.join(" ").trim()
+        if (query === "") return "Usage: /memory topics <query>"
+        const topics = deps.knowledge.searchTopics(query, projectId, parseLimit(command.flags.limit, 10))
+        if (topics.length === 0) return `No indexed topics match "${query}".`
+        return [
+          `${topics.length} topics:`,
+          ...topics.map((topic) => {
+            const source = topic.sessionId
+              ? ` [source: ${topic.sessionId}${topic.sourceMessageId ? `/${topic.sourceMessageId}` : ""}]`
+              : ""
+            const reason = topic.rationale ? ` — ${topic.rationale}` : ""
+            return `- (${topic.kind}) ${topic.title}${reason}${source}`
+          }),
+        ].join("\n")
+      }
+
+      case "reindex": {
+        if (!deps.reindex) return "Reindexing is unavailable."
+        const target = command.args[0] ?? deps.sessionId ?? "all"
+        return deps.reindex(target === "all" ? "all" : target)
+      }
 
       case "privacy":
         return [

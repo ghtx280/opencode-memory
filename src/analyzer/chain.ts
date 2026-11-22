@@ -15,8 +15,8 @@ export interface ChainOptions {
   readonly now?: () => number
 }
 
-export interface ChainResult {
-  readonly analysis: Analysis
+export interface ChainResult<T = Analysis> {
+  readonly value: T
   readonly index: number
   readonly label: string
 }
@@ -69,7 +69,18 @@ export class AnalyzerChain {
     })
   }
 
-  async analyze(request: { system: string; user: string; combined: string }): Promise<ChainResult | null> {
+  async analyze(request: { system: string; user: string; combined: string }): Promise<ChainResult<Analysis> | null> {
+    return this.run(request, parseAnalysis)
+  }
+
+  /**
+   * Runs the chain with a custom response parser. The analyzer prompt and schema are
+   * caller-defined, so the same chain powers memory analysis and session indexing.
+   */
+  async run<T>(
+    request: { system: string; user: string; combined: string },
+    parse: (text: string) => T | null,
+  ): Promise<ChainResult<T> | null> {
     const timestamp = this.now()
 
     for (const [index, item] of this.entries.entries()) {
@@ -82,11 +93,11 @@ export class AnalyzerChain {
       for (let attempt = 0; attempt <= this.options.maxRetries; attempt++) {
         try {
           const text = await item.backend.complete(request)
-          const analysis = parseAnalysis(text)
-          if (!analysis) throw new Error("invalid JSON in analyzer response")
+          const value = parse(text)
+          if (value === null) throw new Error("invalid JSON in analyzer response")
           this.health.set(index, { until: 0, failures: 0, lastUsedAt: this.now() })
           this.options.log.debug("analyzer succeeded", { label: item.backend.label, attempt })
-          return { analysis, index, label: item.backend.label }
+          return { value, index, label: item.backend.label }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           const failures = (this.health.get(index)?.failures ?? 0) + 1
