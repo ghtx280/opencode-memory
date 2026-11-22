@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { appendFileSync, mkdirSync } from "node:fs"
-import { dirname } from "node:path"
+import { dirname, join } from "node:path"
 import { createBackend } from "./analyzer/backends"
 import { AnalyzerChain, type ChainEntry } from "./analyzer/chain"
 import { runMemoryCommand } from "./commands/memory"
@@ -14,6 +14,7 @@ import { MemoryStore } from "./memory/store"
 import { messageText, toIndexableMessages } from "./messages"
 import { WriteQueue } from "./queue/writer"
 import { MemoryService } from "./service"
+import { buildMemorySkill } from "./skill"
 
 interface ToolInput {
   readonly query: string
@@ -234,6 +235,24 @@ export default Plugin.define({
           },
         })
       })
+    }
+
+    try {
+      await ctx.skill.transform((editor) => {
+        editor.add(buildMemorySkill(join(ctx.location.directory, ".opencode", "skills", "memory", "SKILL.md")))
+      })
+      log.info("memory skill registered")
+      try {
+        const skills = await ctx.skill.list()
+        log.debug("skills listed", {
+          total: skills.data.length,
+          memory: skills.data.some((skill) => skill.id === "memory"),
+        })
+      } catch {
+        // Listing is only diagnostic.
+      }
+    } catch (error) {
+      log.warn("failed to register the memory skill", { error: error instanceof Error ? error.message : String(error) })
     }
 
     await ctx.session.hook("prompt", (event) => {
