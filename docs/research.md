@@ -250,7 +250,7 @@ $ opencode service status → http://127.0.0.1:49374   (те саме, що в �
 - V2 зберігає кредіали в `opencode.db` (інтеграції). Робочий ключ OpenRouter:
   `cred_19e024767001hf16nlMhCNUVj7` («OpenRouter»), читається будь-яким сервером через
   `ctx.integration.connection.active("openrouter")` → `resolve(connection)` → `{ type, key }`.
-- У legacy `auth.json` лежить **застарілий** ключ (`sk-or-v1-353…`), який дає
+- У legacy `auth.json` лежить **застарілий** ключ (`sk-or-v1-…`), який дає
   `401 {"error":{"message":"User not found."}}`. Це не проблема доступу, а просто дубль.
   Чистка: `opencode auth list` → `opencode auth logout openrouter` (за бажанням).
 
