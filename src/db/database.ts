@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs"
-import { dirname } from "node:path"
+import { homedir } from "node:os"
+import { dirname, join } from "node:path"
 import type { Logger } from "../logging"
 import { MIGRATIONS } from "./migrations"
 import { openDatabase, type SqliteDatabase, type SqlValue } from "./sqlite"
@@ -17,6 +18,13 @@ export interface MemoryDatabase {
 
 function isMemoryPath(path: string): boolean {
   return path === ":memory:" || path.startsWith("file::memory:")
+}
+
+/** Expands a leading `~` because SQLite drivers treat it as a literal directory name. */
+export function expandHome(path: string): string {
+  if (path === "~") return homedir()
+  if (path.startsWith("~/") || path.startsWith("~\\")) return join(homedir(), path.slice(2))
+  return path
 }
 
 function migrate(db: SqliteDatabase, log: Logger): void {
@@ -40,8 +48,9 @@ function migrate(db: SqliteDatabase, log: Logger): void {
 }
 
 export async function openMemoryDatabase(path: string, log: Logger): Promise<MemoryDatabase> {
-  if (!isMemoryPath(path)) mkdirSync(dirname(path), { recursive: true })
-  const raw = await openDatabase(path)
+  const resolved = expandHome(path)
+  if (!isMemoryPath(resolved)) mkdirSync(dirname(resolved), { recursive: true })
+  const raw = await openDatabase(resolved)
 
   raw.exec("PRAGMA journal_mode = WAL")
   raw.exec("PRAGMA synchronous = NORMAL")

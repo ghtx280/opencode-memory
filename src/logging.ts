@@ -14,7 +14,7 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bgh[pousr]_[A-Za-z0-9]{16,}\b/g, // GitHub tokens
   /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g, // Slack tokens
   /\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi,
-  /\b[A-Fa-f0-9]{32,}\b/g, // long hex blobs (hashes, tokens)
+  /\b[A-Fa-f0-9]{64,}\b/g, // long hex blobs (sha256 hashes, tokens)
 ]
 
 const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g

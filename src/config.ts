@@ -82,6 +82,7 @@ export interface MemoryConfig {
   }
   readonly logging: {
     readonly level: LogLevel
+    readonly file?: string
   }
 }
 
@@ -188,6 +189,15 @@ function readString(value: unknown, fallback: string, label: string, warn: Warn)
   if (typeof value !== "string" || value.trim() === "") {
     warn(`"${label}" must be a non-empty string; using default`)
     return fallback
+  }
+  return value
+}
+
+function readOptionalString(value: unknown, label: string, warn: Warn): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== "string" || value.trim() === "") {
+    warn(`"${label}" must be a non-empty string; ignored`)
+    return undefined
   }
   return value
 }
@@ -428,6 +438,9 @@ export function loadConfig(options: Record<string, unknown>, warn: Warn = () => 
     },
     logging: {
       level: typeof level === "string" && (validLevels as readonly string[]).includes(level) ? (level as LogLevel) : "info",
+      ...(readOptionalString(logging.file, "logging.file", warn)
+        ? { file: readOptionalString(logging.file, "logging.file", warn) as string }
+        : {}),
     },
   }
 }

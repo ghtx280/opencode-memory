@@ -1,10 +1,12 @@
 import { Plugin } from "@opencode/plugin"
+import { appendFileSync, mkdirSync } from "node:fs"
+import { dirname } from "node:path"
 import { createBackend } from "./analyzer/backends"
 import { AnalyzerChain, type ChainEntry } from "./analyzer/chain"
 import { runMemoryCommand } from "./commands/memory"
 import { loadConfig } from "./config"
 import { buildMemoryBlock } from "./context/builder"
-import { openMemoryDatabase, type MemoryDatabase } from "./db/database"
+import { expandHome, openMemoryDatabase, type MemoryDatabase } from "./db/database"
 import { Indexer } from "./indexing/indexer"
 import { KnowledgeStore } from "./indexing/knowledge"
 import { createLogger } from "./logging"
@@ -24,7 +26,22 @@ export default Plugin.define({
   async setup(ctx) {
     const bootLog = createLogger({ level: "warn" })
     const config = loadConfig(ctx.options as Record<string, unknown>, (message) => bootLog.warn(message))
-    const log = createLogger({ level: config.logging.level })
+    const logFile = config.logging.file
+    const log = createLogger({
+      level: config.logging.level,
+      ...(logFile
+        ? {
+            write: (level: string, line: string) => {
+              try {
+                mkdirSync(dirname(logFile), { recursive: true })
+                appendFileSync(logFile, `${new Date().toISOString()} ${level} ${line}\n`)
+              } catch {
+                // Logging must never break the plugin.
+              }
+            },
+          }
+        : {}),
+    })
     const projectId = ctx.location.project.id
 
     if (!config.enabled) {
@@ -165,7 +182,7 @@ export default Plugin.define({
             store: activeStore,
             config,
             projectId,
-            databasePath: config.database.path,
+            databasePath: expandHome(config.database.path),
             diagnostics: () => activeService.diagnostics(),
             knowledge: activeKnowledge,
             sessionId: sessionID,
@@ -248,7 +265,7 @@ export default Plugin.define({
     })
 
     log.info("memory ready", {
-      database: config.database.path,
+      database: expandHome(config.database.path),
       project: projectId,
       analyzerChain: config.analyzer.chain.length,
     })

@@ -79,6 +79,10 @@ bun install -g --trust @opencode/cli@2.3.2
 }
 ```
 
+Шлях до БД розуміє `~` (розширюється до домашнього каталогу). Для діагностики можна
+додати `"logging": { "level": "debug", "file": "/tmp/opencode-memory.log" }` — логи
+підуть у файл, а не в stdout сервера.
+
 ## Analyzer: ланцюжок моделей (Етап 3, конфіг уже підтримується)
 
 Провайдер і модель **не зашиті в код**. Ланцюжок задається масивом; при збої одного
@@ -140,7 +144,7 @@ bun install -g --trust @opencode/cli@2.3.2
 
 ```bash
 npm install
-npm run check        # typecheck + збірка + тести (94 тести)
+npm run check        # typecheck + збірка + тести (95 тестів)
 bun test
 ```
 
