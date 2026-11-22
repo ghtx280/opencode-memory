@@ -130,3 +130,73 @@ test("shows analyzer diagnostics", async () => {
   expect(text).toContain("HTTP 429")
   expect(text).toContain("queued writes: 3")
 })
+
+test("lists indexed sessions", async () => {
+  const withIndex: MemoryCommandDeps = {
+    ...deps,
+    knowledge: {
+      listSessions: () => [
+        {
+          sessionId: "ses_a",
+          projectId: "proj-test",
+          title: "Migration",
+          summary: "Moved to Kysely",
+          topics: "db",
+          messageCount: 4,
+          chunkCount: 3,
+          indexedThrough: "msg_4",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          parentId: null,
+          forkOf: null,
+        },
+      ],
+    } as never,
+  }
+  const text = await runMemoryCommand("sessions", withIndex)
+  expect(text).toContain("ses_a")
+  expect(text).toContain("Migration")
+  expect(text).toContain("Moved to Kysely")
+})
+
+test("searches indexed topics", async () => {
+  const withIndex: MemoryCommandDeps = {
+    ...deps,
+    knowledge: {
+      searchTopics: () => [
+        {
+          id: 1,
+          sessionId: "ses_a",
+          projectId: "proj-test",
+          title: "Project uses Kysely",
+          summary: null,
+          kind: "decision",
+          rationale: "type safety",
+          sourceMessageId: "msg_2",
+          createdAt: Date.now(),
+          score: -1,
+        },
+      ],
+    } as never,
+  }
+  const text = await runMemoryCommand("topics Kysely", withIndex)
+  expect(text).toContain("(decision) Project uses Kysely")
+  expect(text).toContain("type safety")
+  expect(text).toContain("ses_a/msg_2")
+})
+
+test("reindexes the current session or everything", async () => {
+  const calls: string[] = []
+  const withReindex: MemoryCommandDeps = {
+    ...deps,
+    sessionId: "ses_current",
+    reindex: async (target) => {
+      calls.push(target)
+      return `reindexed ${target}`
+    },
+  }
+  expect(await runMemoryCommand("reindex", withReindex)).toBe("reindexed ses_current")
+  expect(await runMemoryCommand("reindex all", withReindex)).toBe("reindexed all")
+  expect(await runMemoryCommand("reindex ses_x", withReindex)).toBe("reindexed ses_x")
+  expect(calls).toEqual(["ses_current", "all", "ses_x"])
+})
