@@ -201,6 +201,19 @@ test("reindexes the current session or everything", async () => {
   expect(calls).toEqual(["ses_current", "all", "ses_x"])
 })
 
+test("edit can change the scope of a record", async () => {
+  const added = await deps.store.add({ scope: "project", projectId: "proj-test", category: "other", content: "project note", importance: 2 })
+  const edited = await runMemoryCommand(`edit ${added.record.id} new project note --scope project`, deps)
+  expect(edited).toContain("Memory #")
+  expect(deps.store.get(added.record.id)?.scope).toBe("project")
+
+  const moved = await runMemoryCommand(`edit ${added.record.id} moved to global --scope global`, deps)
+  expect(moved).toContain("Memory #")
+  const record = deps.store.get(added.record.id)
+  expect(record?.scope).toBe("global")
+  expect(record?.projectId).toBeNull()
+})
+
 test("lists and resolves conflicting memories", async () => {
   const first = await deps.store.add({
     scope: "global",

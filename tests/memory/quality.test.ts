@@ -112,3 +112,12 @@ test("prunes old unused low-importance memories only", async () => {
   expect(store.get(used.record.id)?.status).toBe("active")
   expect(store.get(important.record.id)?.status).toBe("active")
 })
+
+test("edit can change the scope of a record", async () => {
+  const added = await store.add({ scope: "project", projectId: "proj-a", category: "other", content: "project note", importance: 2 })
+  const result = await store.update(added.record.id, { content: "moved to global", scope: "global" }, "manual")
+  expect(result.ok).toBe(true)
+  const record = store.get(added.record.id)
+  expect(record?.scope).toBe("global")
+  expect(record?.projectId).toBeNull()
+})

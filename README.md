@@ -128,6 +128,7 @@ bun install -g --trust @opencode/cli@2.3.2
 /memory inspect <id>        деталі, джерело, історія змін
 /memory add <text>          додати (--scope, --category, --importance 1-5, --key)
 /memory edit <id> <text>    змінити
+/memory edit <id> <text> [--scope global|project]
 /memory delete <id>         soft-delete
 /memory forget <query>      видалити все, що збігається
 /memory analyzer            стан ланцюжка моделей (cooldown, остання помилка)

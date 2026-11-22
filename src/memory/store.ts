@@ -88,6 +88,8 @@ export interface UpdateMemoryPatch {
   readonly importance?: number
   readonly confidence?: number
   readonly key?: string | null
+  /** Changes the record's scope; switching to a project requires an existing project id. */
+  readonly scope?: Scope
 }
 
 export type UpdateMemoryResult =
@@ -269,6 +271,8 @@ export class MemoryStore {
     const nextContent = patch.content === undefined ? current.content : patch.content.trim()
     if (nextContent === "") return { ok: false, reason: "empty" }
     const nextHash = contentHash(nextContent)
+    const nextScope = patch.scope ?? current.scope
+    const nextProjectId = nextScope === "global" ? null : (current.projectId ?? null)
 
     if (nextHash !== current.contentHash) {
       const collision = this.db.get<{ id: number }>(
@@ -276,8 +280,8 @@ export class MemoryStore {
           WHERE scope = ? AND IFNULL(project_id,'') = ? AND content_hash = ?
             AND status IN ('active','conflicted') AND id <> ?
           LIMIT 1`,
-        current.scope,
-        current.projectId ?? "",
+        nextScope,
+        nextProjectId ?? "",
         nextHash,
         id,
       )
@@ -293,8 +297,11 @@ export class MemoryStore {
     await this.db.tx(() => {
       this.db.run(
         `UPDATE memories
-            SET content = ?, content_hash = ?, category = ?, importance = ?, confidence = ?, key = ?, updated_at = ?
+            SET scope = ?, project_id = ?, content = ?, content_hash = ?, category = ?,
+                importance = ?, confidence = ?, key = ?, updated_at = ?
           WHERE id = ?`,
+        nextScope,
+        nextProjectId,
         nextContent,
         nextHash,
         category,

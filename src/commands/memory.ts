@@ -1,5 +1,5 @@
 import { GLOBAL_CATEGORIES, PROJECT_CATEGORIES, type Category, type MemoryConfig } from "../config"
-import type { MemoryStore } from "../memory/store"
+import type { MemoryStore, UpdateMemoryPatch } from "../memory/store"
 import type { MemoryFilter, MemoryRecord, Scope } from "../memory/types"
 import type { KnowledgeStore } from "../indexing/knowledge"
 
@@ -277,8 +277,13 @@ export async function runMemoryCommand(text: string, deps: MemoryCommandDeps): P
       case "edit": {
         const id = Number.parseInt(command.args[0] ?? "", 10)
         const content = command.args.slice(1).join(" ").trim()
-        if (!Number.isFinite(id) || content === "") return "Usage: /memory edit <id> <new text>"
-        const result = await store.update(id, { content }, "manual edit")
+        if (!Number.isFinite(id) || content === "") {
+          return "Usage: /memory edit <id> <new text> [--scope global|project]"
+        }
+        const scope = command.flags.scope
+        const patchInput: UpdateMemoryPatch =
+          scope === "global" || scope === "project" ? { content, scope } : { content }
+        const result = await store.update(id, patchInput, "manual edit")
         return result.ok ? `Memory #${id} updated.` : `Cannot update #${id}: ${result.reason}`
       }
 
