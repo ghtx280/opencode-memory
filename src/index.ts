@@ -161,6 +161,9 @@ export default Plugin.define({
 
     const reindex = async (target: string | "all"): Promise<string> => {
       if (target !== "all") {
+        if (config.privacy.excludedSessions.includes(target)) {
+          return `Session ${target} is excluded from memory; not reindexed.`
+        }
         const stats = await activeIndexer.indexSession(target, { force: true })
         return `Reindexed ${target}: ${stats.indexed} messages, ${stats.chunks} fragments, ${stats.topics} topics${
           stats.failed > 0 ? `, ${stats.failed} batches used local summaries` : ""
@@ -170,6 +173,7 @@ export default Plugin.define({
       let sessions = 0
       let messages = 0
       for (const session of page.data) {
+        if (config.privacy.excludedSessions.includes(session.id)) continue
         const stats = await activeIndexer.indexSession(session.id, { force: true })
         if (stats.indexed > 0) sessions++
         messages += stats.indexed
