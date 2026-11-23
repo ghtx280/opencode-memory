@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import type { AnalyzerChain } from "../analyzer/chain"
 import type { MemoryConfig } from "../config"
 import type { Logger } from "../logging"
+import { matchesForgotten } from "../memory/forget"
 import { fallbackSummary, previewOf, splitText } from "./chunker"
 import type { ChunkInput, KnowledgeStore, TopicInput } from "./knowledge"
 import { buildIndexPrompts } from "./prompt"
@@ -152,6 +153,7 @@ export class Indexer {
       let failed = 0
       let sessionSummary: string | null = null
       const sessionTopics = new Set<string>()
+      const forgotten = knowledge.forgottenTerms()
 
       for (let offset = 0; offset < selected.length; offset += config.indexing.batchSize) {
         const batch = selected.slice(offset, offset + config.indexing.batchSize)
@@ -175,15 +177,39 @@ export class Indexer {
           failed++
           log.debug("indexing with local summaries only", { sessionId, batch: batch.length })
         } else {
-          if (analysis.session.summary) sessionSummary = analysis.session.summary
-          for (const topic of analysis.session.topics) sessionTopics.add(topic)
+          if (analysis.session.summary && !matchesForgotten(analysis.session.summary, forgotten)) {
+            sessionSummary = analysis.session.summary
+          }
+          for (const topic of analysis.session.topics) {
+            if (!matchesForgotten(topic, forgotten)) sessionTopics.add(topic)
+          }
         }
 
         for (const [index, message] of batch.entries()) {
+          if (matchesForgotten(message.text, forgotten)) {
+            // The user asked to forget this term: keep the message out of the index entirely.
+            await knowledge.replaceMessageKnowledge(
+              sessionId,
+              snapshot.projectId,
+              message.id,
+              index,
+              message.role,
+              [],
+              [],
+            )
+            knowledge.markIndexed(message.id, sessionId, hashMessage(message.role, message.text))
+            indexed++
+            continue
+          }
           const item = analysis?.items.find((entry) => entry.messageId === message.id)
-          const summary = item?.summary ?? fallbackSummary(message.text)
-          const messageChunks = chunksOf(message.text, summary, config.indexing.chunkChars)
-          const messageTopics = topicsOf(analysis, message.id)
+          const candidateSummary = item?.summary ?? fallbackSummary(message.text)
+          const summary = matchesForgotten(candidateSummary, forgotten) ? fallbackSummary(message.text) : candidateSummary
+          const messageChunks = chunksOf(message.text, summary, config.indexing.chunkChars).filter(
+            (chunk) => !matchesForgotten(`${chunk.summary} ${chunk.preview ?? ""}`, forgotten),
+          )
+          const messageTopics = topicsOf(analysis, message.id).filter(
+            (topic) => !matchesForgotten(`${topic.title} ${topic.summary ?? ""} ${topic.rationale ?? ""}`, forgotten),
+          )
 
           await knowledge.replaceMessageKnowledge(
             sessionId,
@@ -203,9 +229,17 @@ export class Indexer {
 
       const existing = knowledge.getSession(sessionId)
       const lastMessage = messages[messages.length - 1]
+      const candidateSessionSummary =
+        sessionSummary ?? existing?.summary ?? fallbackSummary(messages.map((message) => message.text).join(" "), 600)
+      const existingTopics = existing?.topics ?? null
       knowledge.setSessionSummary(sessionId, {
-        summary: sessionSummary ?? existing?.summary ?? fallbackSummary(messages.map((message) => message.text).join(" "), 600),
-        topics: sessionTopics.size > 0 ? [...sessionTopics].join(", ") : (existing?.topics ?? null),
+        summary: matchesForgotten(candidateSessionSummary, forgotten) ? null : candidateSessionSummary,
+        topics:
+          sessionTopics.size > 0
+            ? [...sessionTopics].join(", ")
+            : existingTopics && !matchesForgotten(existingTopics, forgotten)
+              ? existingTopics
+              : null,
         messageCount: messages.length,
         indexedThrough: lastMessage?.id ?? existing?.indexedThrough ?? null,
       })

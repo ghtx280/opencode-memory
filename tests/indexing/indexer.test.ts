@@ -25,7 +25,9 @@ afterAll(() => {
 })
 
 beforeEach(() => {
-  for (const table of ["sessions", "topics", "chunks", "indexed_messages"]) db.run(`DELETE FROM ${table}`)
+  for (const table of ["sessions", "topics", "chunks", "indexed_messages", "forgotten_terms"]) {
+    db.run(`DELETE FROM ${table}`)
+  }
 })
 
 function snapshot(messages: SessionSnapshot["messages"], overrides: Partial<SessionSnapshot> = {}): SessionSnapshot {
@@ -186,4 +188,25 @@ test("does nothing when indexing is disabled", async () => {
     readSession: async () => snapshot([{ id: "msg_1", role: "user", text: "hi" }]),
   })
   expect((await indexer.indexSession("ses_a")).indexed).toBe(0)
+})
+
+test("keeps forgotten terms out of the index", async () => {
+  knowledge.rememberForgottenTerm("August")
+  const messages = [
+    { id: "msg_1", role: "user", text: "The car broke down in August 2026." },
+    { id: "msg_2", role: "user", text: "Deploy with Docker Compose." },
+  ]
+  const indexer = new Indexer({
+    knowledge,
+    chain: fakeChain(analysisFor(messages)),
+    config: config(),
+    log: silentLogger(),
+    readSession: async () => snapshot(messages),
+  })
+
+  const stats = await indexer.indexSession("ses_a")
+  expect(stats.indexed).toBe(2)
+  expect(knowledge.searchChunks("August", "proj")).toHaveLength(0)
+  expect(knowledge.searchChunks("Docker", "proj").length).toBeGreaterThan(0)
+  expect(knowledge.searchTopics("August", "proj")).toHaveLength(0)
 })

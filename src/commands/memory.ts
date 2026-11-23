@@ -44,7 +44,8 @@ const HELP = [
   "  /memory add <text>          store a memory (--scope, --category, --importance, --key)",
   "  /memory edit <id> <text>    replace a memory's content",
   "  /memory delete <id>         soft-delete a memory",
-  "  /memory forget <query>      delete every memory matching a query",
+  "  /memory forget <query>      delete matches and stop storing them (memories + index)",
+  "  /memory unforget <term>     allow a forgotten term to be stored again",
   "  /memory analyzer            model chain and its health",
   "  /memory sessions            indexed sessions (L1)",
   "  /memory topics <query>      decisions and facts from earlier sessions (L2)",
@@ -252,7 +253,26 @@ export async function runMemoryCommand(text: string, deps: MemoryCommandDeps): P
         const query = command.args.join(" ").trim()
         if (query === "") return "Usage: /memory forget <query>"
         const removed = await store.forget(query, { projectId, limit: 50 })
-        return removed.length > 0 ? `Deleted ${removed.length} memories: ${removed.map((id) => `#${id}`).join(", ")}` : "Nothing matched."
+        const purged = deps.knowledge
+          ? await deps.knowledge.forgetEverywhere(query)
+          : { topics: 0, chunks: 0, sessions: 0 }
+        deps.knowledge?.rememberForgottenTerm(query)
+        return [
+          removed.length > 0
+            ? `Deleted ${removed.length} memories: ${removed.map((id) => `#${id}`).join(", ")}.`
+            : "No memories matched.",
+          `Purged ${purged.topics} topics, ${purged.chunks} fragments and scrubbed ${purged.sessions} session texts.`,
+          `"${query}" will not be stored again; use /memory unforget ${query} to undo.`,
+        ].join(" ")
+      }
+
+      case "unforget": {
+        const term = command.args.join(" ").trim()
+        if (term === "") return "Usage: /memory unforget <term>"
+        if (!deps.knowledge) return "Unforgetting is unavailable."
+        return deps.knowledge.forgetTerm(term)
+          ? `"${term}" can be stored again.`
+          : `"${term}" was not in the forgotten list.`
       }
 
       case "add": {
@@ -384,6 +404,7 @@ export async function runMemoryCommand(text: string, deps: MemoryCommandDeps): P
           "External analysis (only when the analyzer runs):",
           "  - the last user message, trimmed and redacted locally",
           "  - topic keys of stored memories (never their full text)",
+          "  - up to 5 relevant memory records (key + first 180 chars) as the base for updates",
           "  - session fragments while indexing, trimmed and redacted",
           "Never sent: full histories, tool output, files, the database, API keys.",
           `redaction: ${config.privacy.redact ? "on" : "off"} · excluded sessions: ${

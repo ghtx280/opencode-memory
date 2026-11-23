@@ -8,6 +8,7 @@ import { redactText, type Logger } from "./logging"
 import { lastUserMessage } from "./messages"
 import type { WriteQueue } from "./queue/writer"
 import type { MemoryStore } from "./memory/store"
+import { matchesForgotten } from "./memory/forget"
 import type { SearchHit } from "./memory/types"
 
 export interface MemoryServiceDeps {
@@ -235,10 +236,15 @@ export class MemoryService {
     const { config, chain, store, log, projectId } = this.deps
     try {
       const message = config.privacy.redact ? redactText(text) : text
+      const existingMemories = store
+        .search(message, { projectId, limit: 5 })
+        .filter((record): record is typeof record & { key: string } => record.key !== null)
+        .map((record) => ({ key: record.key, content: record.content.slice(0, 180) }))
       const prompts = buildPrompts({
         message,
         projectId,
         existingKeys: store.keys(projectId),
+        existingMemories,
         maxChars: config.analyzer.maxInputChars,
       })
       const result = await chain.analyze(prompts)
@@ -264,8 +270,13 @@ export class MemoryService {
   private applyWrites(analysis: Analysis, sessionID: string, messageID: string | undefined): void {
     const { config, queue, projectId, log } = this.deps
     if (!config.quality.autoSave) return
+    const forgotten = this.deps.knowledge.forgottenTerms()
 
     for (const fact of analysis.write.facts) {
+      if (matchesForgotten(fact.content, forgotten)) {
+        log.debug("skipping a fact with a forgotten term", { content: fact.content.slice(0, 80) })
+        continue
+      }
       if (fact.scope === "project" && !projectId) {
         log.debug("skipping project fact without a project id", { content: fact.content.slice(0, 80) })
         continue

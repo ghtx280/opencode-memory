@@ -112,6 +112,30 @@ function asString(value: unknown, maxLength: number): string | undefined {
   return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed
 }
 
+/**
+ * Strips meta-commentary about corrections ("not X as previously recorded", "the user corrected…")
+ * so a stored fact contains only its final value. The prompt forbids such phrasing; this is a
+ * safety net for weaker models.
+ */
+export function sanitizeFactContent(value: string): string {
+  return value
+    .replace(
+      /\s*[,;—-]?\s*(?:not|rather than|instead of)\s+[^.;]{1,120}?\s+as\s+(?:previously\s+)?(?:recorded|stated|said|mentioned)/gi,
+      "",
+    )
+    .replace(/\s*[,;—-]?\s*(?:the user|user)\s+(?:corrected|updated|changed|fixed)\s+[^.;:]{1,120}/gi, "")
+    .replace(
+      /\s*[,;—-]?\s*а не\s+[^.;:]{1,120}?\s*,?\s*(?:як|що)\s+(?:раніше\s+)?(?:було|був|була|були)?/gi,
+      "",
+    )
+    .replace(/\s*[,;—-]?\s*[^.;:]{0,40}?(?:виправив|уточнив|змінив)\s+[^.;:]{1,120}/gi, "")
+    .replace(/^[\s,;:—–-]+/, "")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/[,;—-]\s*([.;])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim()
+}
+
 function asBoolean(value: unknown): boolean {
   return value === true
 }
@@ -186,7 +210,9 @@ function parseFacts(value: unknown): AnalyzerFact[] {
   const facts: AnalyzerFact[] = []
   for (const item of value.slice(0, 8)) {
     if (!isRecord(item)) continue
-    const content = asString(item.content, 400)
+    const rawContent = asString(item.content, 400)
+    if (!rawContent) continue
+    const content = sanitizeFactContent(rawContent)
     if (!content) continue
     const requestedScope = normalizeScope(item.scope) ?? "global"
     const category = normalizeCategory(item.category, requestedScope)

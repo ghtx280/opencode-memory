@@ -101,6 +101,11 @@ export interface MemoryStoreOptions {
   readonly dedupeThreshold?: number
   /** How many live rows to compare for near-duplicates. */
   readonly similarScanLimit?: number
+  /**
+   * Keep superseded/deleted rows and their old content. When false (plugin default),
+   * a replaced fact is removed completely, so the old value cannot leak into context.
+   */
+  readonly keepHistory?: boolean
 }
 
 export interface ResolveResult {
@@ -118,6 +123,7 @@ export interface PruneOptions {
 export class MemoryStore {
   private readonly dedupeThreshold: number
   private readonly similarScanLimit: number
+  private readonly keepHistory: boolean
 
   constructor(
     private readonly db: MemoryDatabase,
@@ -127,6 +133,7 @@ export class MemoryStore {
   ) {
     this.dedupeThreshold = options.dedupeThreshold ?? 0.85
     this.similarScanLimit = options.similarScanLimit ?? 500
+    this.keepHistory = options.keepHistory ?? true
   }
 
   get(id: number): MemoryRecord | undefined {
@@ -179,14 +186,16 @@ export class MemoryStore {
           timestamp,
           nearDuplicate.id,
         )
-        this.insertHistory(
-          nearDuplicate.id,
-          "updated",
-          nearDuplicate.content,
-          content,
-          "near-duplicate merged",
-          timestamp,
-        )
+        if (this.keepHistory) {
+          this.insertHistory(
+            nearDuplicate.id,
+            "updated",
+            nearDuplicate.content,
+            content,
+            "near-duplicate merged",
+            timestamp,
+          )
+        }
         this.log.debug("near-duplicate memory merged", { id: nearDuplicate.id })
         return {
           outcome: "duplicate",
@@ -216,12 +225,7 @@ export class MemoryStore {
           const replace = input.action === "update" || input.supersedes === key
           if (replace) {
             for (const row of sameKey) {
-              this.db.run(
-                "UPDATE memories SET status = 'superseded', updated_at = ? WHERE id = ?",
-                timestamp,
-                row.id,
-              )
-              this.insertHistory(row.id, "superseded", row.content, content, `superseded by new memory (${key})`, timestamp)
+              this.drop(row.id, row.content, content, `superseded by new memory (${key})`, timestamp)
             }
             outcome = "superseded"
           } else {
@@ -311,7 +315,12 @@ export class MemoryStore {
         timestamp,
         id,
       )
-      this.insertHistory(id, "updated", current.content, nextContent, reason ?? null, timestamp)
+      if (this.keepHistory) {
+        this.insertHistory(id, "updated", current.content, nextContent, reason ?? null, timestamp)
+      } else {
+        // Purge history left by older versions: it may still hold the replaced value.
+        this.db.run("DELETE FROM memory_history WHERE memory_id = ?", id)
+      }
     })
 
     const record = this.get(id)
@@ -323,11 +332,38 @@ export class MemoryStore {
     const current = this.get(id)
     if (!current || current.status === "deleted") return false
     const timestamp = this.now()
+    if (!this.keepHistory) {
+      await this.db.tx(() => {
+        this.db.run("DELETE FROM memories WHERE id = ?", id)
+        this.db.run("DELETE FROM memory_history WHERE memory_id = ?", id)
+      })
+      return true
+    }
     await this.db.tx(() => {
       this.db.run("UPDATE memories SET status = 'deleted', updated_at = ? WHERE id = ?", timestamp, id)
       this.insertHistory(id, "deleted", current.content, null, reason ?? null, timestamp)
     })
     return true
+  }
+
+  /**
+   * Removes a losing row. With keepHistory disabled (the plugin default) the row is deleted
+   * outright, so a replaced value cannot leak back into context from history or superseded rows.
+   */
+  private drop(
+    id: number,
+    oldContent: string | null,
+    newContent: string | null,
+    reason: string,
+    timestamp: number,
+  ): void {
+    if (this.keepHistory) {
+      this.db.run("UPDATE memories SET status = 'superseded', updated_at = ? WHERE id = ?", timestamp, id)
+      this.insertHistory(id, "superseded", oldContent, newContent, reason, timestamp)
+      return
+    }
+    this.db.run("DELETE FROM memories WHERE id = ?", id)
+    this.db.run("DELETE FROM memory_history WHERE memory_id = ?", id)
   }
 
   /** Conflicting memories grouped by their key, for /memory conflicts. */
@@ -389,19 +425,19 @@ export class MemoryStore {
       if (keep === "other") {
         const chosen = alternatives[0]
         if (!chosen) return
-        this.db.run("UPDATE memories SET status = 'superseded', updated_at = ? WHERE id = ?", timestamp, id)
-        this.insertHistory(id, "superseded", current.content, chosen.content, "conflict resolved in favour of another memory", timestamp)
+        this.drop(id, current.content, chosen.content, "conflict resolved in favour of another memory", timestamp)
         superseded.push(id)
         for (const row of alternatives) {
           if (row.id === chosen.id) {
             if (row.status !== "active") {
               this.db.run("UPDATE memories SET status = 'active', updated_at = ? WHERE id = ?", timestamp, row.id)
-              this.insertHistory(row.id, "restored", row.content, row.content, "conflict resolved", timestamp)
+              if (this.keepHistory) {
+                this.insertHistory(row.id, "restored", row.content, row.content, "conflict resolved", timestamp)
+              }
             }
             continue
           }
-          this.db.run("UPDATE memories SET status = 'superseded', updated_at = ? WHERE id = ?", timestamp, row.id)
-          this.insertHistory(row.id, "superseded", row.content, chosen.content, "conflict resolved", timestamp)
+          this.drop(row.id, row.content, chosen.content, "conflict resolved", timestamp)
           superseded.push(row.id)
         }
         return
@@ -409,11 +445,12 @@ export class MemoryStore {
 
       if (current.status !== "active") {
         this.db.run("UPDATE memories SET status = 'active', updated_at = ? WHERE id = ?", timestamp, id)
-        this.insertHistory(id, "restored", current.content, current.content, "conflict resolved", timestamp)
+        if (this.keepHistory) {
+          this.insertHistory(id, "restored", current.content, current.content, "conflict resolved", timestamp)
+        }
       }
       for (const row of alternatives) {
-        this.db.run("UPDATE memories SET status = 'superseded', updated_at = ? WHERE id = ?", timestamp, row.id)
-        this.insertHistory(row.id, "superseded", row.content, current.content, "conflict resolved", timestamp)
+        this.drop(row.id, row.content, current.content, "conflict resolved", timestamp)
         superseded.push(row.id)
       }
     })
@@ -653,6 +690,7 @@ export class MemoryStore {
     reason: string | null,
     timestamp: number,
   ): void {
+    if (!this.keepHistory) return
     this.db.run(
       `INSERT INTO memory_history (memory_id, action, old_content, new_content, reason, created_at)
        VALUES (?, ?, ?, ?, ?, ?)`,

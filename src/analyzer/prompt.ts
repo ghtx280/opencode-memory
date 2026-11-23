@@ -4,6 +4,8 @@ export interface PromptInput {
   readonly message: string
   readonly projectId: string | null
   readonly existingKeys: readonly string[]
+  /** Key + current content of stored facts, so an update can keep every still-true detail. */
+  readonly existingMemories?: readonly { readonly key: string; readonly content: string }[]
   readonly maxChars: number
 }
 
@@ -22,10 +24,12 @@ ${ANALYSIS_SHAPE}
 WRITE — set write.needed=true only for durable facts worth remembering across sessions:
 - who the user is, their stack, preferences, working style, long-term goals;
 - project architecture, decisions and their reasons, dependencies, conventions, TODOs, solved bugs;
-- corrections of earlier facts: use action="update" with the same key so the superseded record is
-  replaced.
-- when the user corrects an earlier fact, write the corrected state as the new fact text: the active
-  fact should describe what is true now. Do not repeat outdated values in the active fact.
+- use action="update" ONLY when the message replaces a wrong or outdated value of that exact fact.
+  Then write the complete current fact: keep every still-true detail and drop only the replaced
+  value. Never repeat outdated values and never mention that something was corrected.
+- when the message ADDS a new detail that does not correct an existing value, use action="add" with
+  a NEW specific key (for example "car-battery" or "car-tires"). Do not reuse an existing key and
+  do not rewrite an existing fact just to append a detail.
 - scope: use scope="global" for facts about the user, personal life, habits, tools and long-term
   plans. Use scope="project" only for facts specific to this project's code, architecture or team
   decisions. When in doubt, use global.
@@ -34,7 +38,9 @@ Categories — global: ${"identity, preferences, technical, personal, goals, oth
 Use a short stable "key" for facts that can be updated later (for example "package-manager").
 importance: "low" | "medium" | "high". confidence: 0..1.
 Write each fact as a short standalone statement in the third person about the user or the project
-(for example "User uses bun instead of npm", not "I use bun"). Keep the user's language.
+(for example "User uses bun instead of npm", not "I use bun").
+Write in the EXACT language of the user's message: English message -> English fact, Ukrainian
+message -> Ukrainian fact. Never translate into any other language.
 Facts about the user's car, house, health, studies or other personal life are always global.
 
 RETRIEVE — set retrieve.needed=true only when earlier context could change the answer
@@ -47,9 +53,15 @@ When unsure, prefer write.needed=false and retrieve.needed=false.`
 export function buildPrompts(input: PromptInput): Prompts {
   const message = input.message.length > input.maxChars ? input.message.slice(0, input.maxChars) : input.message
   const keys = input.existingKeys.slice(0, 40)
+  const memories = (input.existingMemories ?? [])
+    .slice(0, 30)
+    .map((memory) => `- ${memory.key}: ${memory.content}`)
   const user = [
     `Project: ${input.projectId ?? "none"}`,
     keys.length > 0 ? `Existing memory keys: ${keys.join(", ")}` : "Existing memory keys: none",
+    ...(memories.length > 0
+      ? ["Existing memories (base for updates; copy still-true details verbatim):", ...memories]
+      : []),
     "Message from the user:",
     message,
   ].join("\n")

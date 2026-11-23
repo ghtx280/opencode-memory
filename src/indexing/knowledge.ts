@@ -1,6 +1,7 @@
 import type { MemoryDatabase } from "../db/database"
 import type { SqlValue } from "../db/sqlite"
 import type { Logger } from "../logging"
+import { addForgottenTerm, listForgottenTerms, normalizeForgottenTerm, removeForgottenTerm } from "../memory/forget"
 import { buildFtsQuery, likePattern } from "../memory/normalize"
 
 export type TopicKind = "topic" | "fact" | "decision" | "conclusion"
@@ -226,6 +227,68 @@ export class KnowledgeStore {
       this.now(),
       sessionId,
     )
+  }
+
+  forgottenTerms(): string[] {
+    return listForgottenTerms(this.db).map((entry) => entry.term)
+  }
+
+  rememberForgottenTerm(term: string): string | null {
+    return addForgottenTerm(this.db, term, this.now())
+  }
+
+  forgetTerm(term: string): boolean {
+    return removeForgottenTerm(this.db, term)
+  }
+
+  /** Removes every indexed fragment, topic and session text that mentions the term. */
+  async forgetEverywhere(term: string): Promise<{ topics: number; chunks: number; sessions: number }> {
+    const normalized = normalizeForgottenTerm(term)
+    if (normalized === "") return { topics: 0, chunks: 0, sessions: 0 }
+    const pattern = likePattern(normalized)
+    const timestamp = this.now()
+    return this.db.tx(() => {
+      const count = (sql: string, ...params: SqlValue[]): number =>
+        this.db.get<{ c: number }>(sql, ...params)?.c ?? 0
+      const topics = count(
+        "SELECT COUNT(*) AS c FROM topics WHERE lower(title) LIKE ? OR lower(IFNULL(summary,'')) LIKE ? OR lower(IFNULL(rationale,'')) LIKE ?",
+        pattern,
+        pattern,
+        pattern,
+      )
+      const chunks = count(
+        "SELECT COUNT(*) AS c FROM chunks WHERE lower(summary) LIKE ? OR lower(IFNULL(preview,'')) LIKE ?",
+        pattern,
+        pattern,
+      )
+      const sessions = count(
+        "SELECT COUNT(*) AS c FROM sessions WHERE lower(IFNULL(summary,'')) LIKE ? OR lower(IFNULL(topics,'')) LIKE ? OR lower(IFNULL(title,'')) LIKE ?",
+        pattern,
+        pattern,
+        pattern,
+      )
+
+      this.db.run(
+        "DELETE FROM topics WHERE lower(title) LIKE ? OR lower(IFNULL(summary,'')) LIKE ? OR lower(IFNULL(rationale,'')) LIKE ?",
+        pattern,
+        pattern,
+        pattern,
+      )
+      this.db.run(
+        "DELETE FROM chunks WHERE lower(summary) LIKE ? OR lower(IFNULL(preview,'')) LIKE ?",
+        pattern,
+        pattern,
+      )
+      this.db.run(
+        "UPDATE sessions SET summary = NULL, topics = NULL, updated_at = ? WHERE lower(IFNULL(summary,'')) LIKE ? OR lower(IFNULL(topics,'')) LIKE ? OR lower(IFNULL(title,'')) LIKE ?",
+        timestamp,
+        pattern,
+        pattern,
+        pattern,
+      )
+      this.log.info("knowledge purged for a forgotten term", { term: normalized, topics, chunks, sessions })
+      return { topics, chunks, sessions }
+    })
   }
 
   getSession(sessionId: string): SessionRecord | undefined {

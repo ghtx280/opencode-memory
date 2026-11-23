@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { parseAnalysis, validateAnalysis } from "../../src/analyzer/schema"
+import { parseAnalysis, sanitizeFactContent, validateAnalysis } from "../../src/analyzer/schema"
 
 test("parses a plain JSON answer", () => {
   const analysis = parseAnalysis(
@@ -123,4 +123,38 @@ test("ignores facts without content", () => {
   })
   expect(analysis?.write.facts).toEqual([])
   expect(analysis?.retrieve.queries).toEqual([])
+})
+
+test("strips correction meta-commentary from a fact", () => {
+  expect(sanitizeFactContent("The breakdown happened a week ago in November, not in August as previously recorded.")).toBe(
+    "The breakdown happened a week ago in November.",
+  )
+  expect(sanitizeFactContent("The breakdown was in November; the user corrected the date.")).toBe(
+    "The breakdown was in November.",
+  )
+  expect(sanitizeFactContent("Авто зламалося тиждень тому, а не в серпні, як раніше було.")).toBe(
+    "Авто зламалося тиждень тому.",
+  )
+  expect(sanitizeFactContent("User prefers Kysely over Prisma")).toBe("User prefers Kysely over Prisma")
+})
+
+test("sanitizes facts while parsing an analyzer answer", () => {
+  const analysis = parseAnalysis(
+    JSON.stringify({
+      write: {
+        needed: true,
+        facts: [
+          {
+            content: "The breakdown happened in November, not in August as previously recorded.",
+            category: "personal",
+            scope: "global",
+            importance: 3,
+            key: "car",
+          },
+        ],
+      },
+      retrieve: { needed: false, queries: [] },
+    }),
+  )
+  expect(analysis?.write.facts[0]?.content).toBe("The breakdown happened in November.")
 })

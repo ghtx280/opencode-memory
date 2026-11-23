@@ -73,3 +73,9 @@ test("clamps ui.recallStep to supported values", () => {
   expect(loadConfig({ ui: { recallStep: "tool" } }).ui.recallStep).toBe("tool")
   expect(loadConfig({ ui: { recallStep: "bogus" } }).ui.recallStep).toBe("tool")
 })
+
+test("forgets replaced facts by default and can keep history explicitly", () => {
+  expect(loadConfig({}).quality.keepHistory).toBe(false)
+  expect(loadConfig({ quality: { keepHistory: true } }).quality.keepHistory).toBe(true)
+  expect(loadConfig({ quality: { keepHistory: "yes" } }).quality.keepHistory).toBe(false)
+})

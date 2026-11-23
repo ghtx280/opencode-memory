@@ -66,6 +66,7 @@ bun install -g --trust @opencode/cli@2.3.2
           "autoSave": true,
           "minImportance": 2,
           "dedupeThreshold": 0.85,
+          "keepHistory": false,
           "pruneAfterDays": 90,
           "pruneMaxImportance": 2,
           "autoPrune": false
@@ -127,10 +128,10 @@ bun install -g --trust @opencode/cli@2.3.2
 /memory stats               лічильники за scope/статусом/категорією
 /memory inspect <id>        деталі, джерело, історія змін
 /memory add <text>          додати (--scope, --category, --importance 1-5, --key)
-/memory edit <id> <text>    змінити
 /memory edit <id> <text> [--scope global|project]
-/memory delete <id>         soft-delete
-/memory forget <query>      видалити все, що збігається
+/memory delete <id>         видалити запис назавжди
+/memory forget <query>      видалити збіги з пам'яті й індексу та більше не зберігати
+/memory unforget <term>     дозволити знову зберігати забутий термін
 /memory analyzer            стан ланцюжка моделей (cooldown, остання помилка)
 /memory sessions            проіндексовані сесії (L1)
 /memory topics <query>      рішення та факти з минулих сесій (L2)
@@ -157,11 +158,25 @@ bun install -g --trust @opencode/cli@2.3.2
 
 Керування пам'яттю — це команди користувача (`/memory ...`), модель їх не запускає.
 
+## Виправлення та забування
+
+- **Виправлення замінює факт повністю.** Коли аналізатор бачить `action="update"` з тим самим
+  ключем, старий рядок видаляється разом зі своєю історією. Модель бачить лише актуальне
+  значення і не знає, що щось змінювалося. Це поведінка за замовчуванням
+  (`quality.keepHistory: false`); `true` повертає старий режим з `superseded` та історією.
+- **Конфлікти теж не накопичуються.** `/memory resolve <id>` видаляє варіанти, які програли,
+  а не ховає їх у `superseded`.
+- **`/memory forget <q>`** видаляє збіги з пам'яті, чистить теми/фрагменти/описи сесій, які
+  згадують запит, і додає термін до `forgotten_terms`. Далі аналізатор та індексатор
+  пропускають будь-який текст із цим терміном. `/memory unforget <term>` знімає заборону.
+- Індексатор також не створює фрагментів із повідомлень, що містять забутий термін, тому
+  навіть `/memory reindex all` не повертає його в контекст.
+
 ## Розробка
 
 ```bash
 npm install
-npm run check        # typecheck + збірка + тести (97 тестів)
+npm run check        # typecheck + збірка + тести (113 тестів)
 bun test
 ```
 

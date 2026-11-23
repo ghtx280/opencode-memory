@@ -60,7 +60,10 @@ export default Plugin.define({
 
     try {
       database = await openMemoryDatabase(config.database.path, log)
-      store = new MemoryStore(database, log, undefined, { dedupeThreshold: config.quality.dedupeThreshold })
+      store = new MemoryStore(database, log, undefined, {
+        dedupeThreshold: config.quality.dedupeThreshold,
+        keepHistory: config.quality.keepHistory,
+      })
       queue = new WriteQueue(database, store, log)
       knowledge = new KnowledgeStore(database, log)
 

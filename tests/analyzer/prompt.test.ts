@@ -33,3 +33,18 @@ test("caps the number of existing keys", () => {
   expect(prompts.user).toContain("key-39")
   expect(prompts.user).not.toContain("key-40")
 })
+
+test("passes existing memory contents so updates keep every detail", () => {
+  const prompts = buildPrompts({
+    message: "My car also has a new battery",
+    projectId: null,
+    existingKeys: ["car"],
+    existingMemories: [{ key: "car", content: "User drives a Chevrolet Aveo and uses 95E petrol" }],
+    maxChars: 100,
+  })
+  expect(prompts.user).toContain("Existing memories (base for updates")
+  expect(prompts.user).toContain("- car: User drives a Chevrolet Aveo and uses 95E petrol")
+  expect(prompts.system).toContain("keep every still-true detail")
+  expect(prompts.system).toContain("NEW specific key")
+  expect(prompts.system).toContain("EXACT language")
+})

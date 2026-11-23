@@ -232,4 +232,14 @@ CREATE INDEX idx_topics_message ON topics(session_id, source_message_id);
 CREATE INDEX idx_chunks_message ON chunks(session_id, message_id);
 `,
   },
+  {
+    version: 3,
+    name: "forgotten terms",
+    sql: `
+CREATE TABLE forgotten_terms (
+  term       TEXT PRIMARY KEY COLLATE NOCASE,
+  created_at INTEGER NOT NULL
+);
+`,
+  },
 ]

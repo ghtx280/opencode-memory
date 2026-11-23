@@ -68,6 +68,8 @@ export interface MemoryConfig {
     readonly autoSave: boolean
     readonly minImportance: number
     readonly dedupeThreshold: number
+    /** Keep superseded/deleted rows and their old content. Off by default: a replaced fact disappears. */
+    readonly keepHistory: boolean
     readonly pruneAfterDays: number
     readonly pruneMaxImportance: number
     readonly autoPrune: boolean
@@ -160,6 +162,7 @@ export const DEFAULT_CONFIG: MemoryConfig = {
     autoSave: true,
     minImportance: 2,
     dedupeThreshold: 0.85,
+    keepHistory: false,
     pruneAfterDays: 90,
     pruneMaxImportance: 2,
     autoPrune: false,
@@ -402,6 +405,7 @@ export function loadConfig(options: Record<string, unknown>, warn: Warn = () => 
         warn,
         0,
       ),
+      keepHistory: readBoolean(quality.keepHistory, DEFAULT_CONFIG.quality.keepHistory, "quality.keepHistory", warn),
       pruneAfterDays: readNumber(
         quality.pruneAfterDays,
         DEFAULT_CONFIG.quality.pruneAfterDays,

@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { parseCommand, runMemoryCommand, type MemoryCommandDeps } from "../../src/commands/memory"
 import { loadConfig } from "../../src/config"
 import { openMemoryDatabase, type MemoryDatabase } from "../../src/db/database"
+import { KnowledgeStore } from "../../src/indexing/knowledge"
 import { silentLogger } from "../../src/logging"
 import { MemoryStore } from "../../src/memory/store"
 
@@ -31,6 +32,7 @@ afterAll(() => {
 beforeEach(() => {
   db.run("DELETE FROM memories")
   db.run("DELETE FROM memory_history")
+  for (const table of ["forgotten_terms", "sessions", "topics", "chunks"]) db.run(`DELETE FROM ${table}`)
 })
 
 test("parses flags with and without equals", () => {
@@ -249,4 +251,38 @@ test("prunes stale memories in dry-run mode and with --apply", async () => {
   const applied = await runMemoryCommand("prune --days 90 --apply", deps)
   expect(applied).toContain("Pruned")
   expect(deps.store.get(old.record.id)?.status).toBe("deleted")
+})
+
+test("forget purges the index and blocks the term", async () => {
+  const knowledge = new KnowledgeStore(db, silentLogger())
+  const store = new MemoryStore(db, silentLogger(), undefined, { keepHistory: false })
+  const now = Date.now()
+  db.run(
+    "INSERT INTO sessions (session_id, project_id, title, summary, topics, message_count, chunk_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?)",
+    "ses_a",
+    "proj-test",
+    "Car",
+    "The car broke down in August",
+    "car, August",
+    now,
+    now,
+  )
+  const created = await store.add({
+    scope: "global",
+    category: "personal",
+    content: "The car broke down in August",
+    key: "car",
+  })
+  const withKnowledge = { ...deps, store, knowledge }
+
+  const out = await runMemoryCommand("forget August", withKnowledge)
+  expect(out).toContain("will not be stored again")
+  expect(out).toContain("1 session texts")
+  expect(store.get(created.record.id)).toBeUndefined()
+  expect(knowledge.getSession("ses_a")?.summary).toBeNull()
+  expect(knowledge.forgottenTerms()).toContain("august")
+
+  const undone = await runMemoryCommand("unforget August", withKnowledge)
+  expect(undone).toContain("can be stored again")
+  expect(knowledge.forgottenTerms()).toEqual([])
 })
