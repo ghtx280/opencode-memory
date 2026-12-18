@@ -1,6 +1,6 @@
 import type { Analysis, AnalyzerQuery } from "./analyzer/schema"
 import type { AnalyzerChain, ChainResult } from "./analyzer/chain"
-import { buildPrompts } from "./analyzer/prompt"
+import { buildAnswerPrompts, buildPrompts } from "./analyzer/prompt"
 import type { MemoryConfig } from "./config"
 import { buildContextBlock, type OriginalExcerpt } from "./context/builder"
 import type { ChunkHit, KnowledgeStore, SessionHit, TopicHit } from "./indexing/knowledge"
@@ -9,7 +9,7 @@ import { lastUserMessage } from "./messages"
 import type { WriteQueue } from "./queue/writer"
 import type { MemoryStore } from "./memory/store"
 import { matchesForgotten } from "./memory/forget"
-import type { SearchHit } from "./memory/types"
+import type { MemorySourceType, SearchHit } from "./memory/types"
 
 export interface MemoryServiceDeps {
   readonly store: MemoryStore
@@ -27,6 +27,13 @@ export interface MemoryServiceDeps {
 export interface InjectionInput {
   readonly sessionID: string
   readonly messages: readonly unknown[]
+}
+
+export interface AssistantReplyInput {
+  readonly sessionID: string
+  readonly assistantMessageID: string
+  readonly question: string
+  readonly answer: string
 }
 
 export interface ServiceDiagnostics {
@@ -65,6 +72,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | nul
 export class MemoryService {
   private readonly analyses = new Map<string, { promise: Promise<ChainResult | null>; startedAt: number }>()
   private readonly injected = new Map<string, string>()
+  private readonly assistantInFlight = new Set<string>()
   private readonly now: () => number
   private lastAnalysisAt: number | null = null
   private lastAnalysisError: string | null = null
@@ -77,6 +85,7 @@ export class MemoryService {
   startAnalysis(sessionID: string, messageID: string, text: string): void {
     const key = `${sessionID}:${messageID}`
     if (this.analyses.has(key)) return
+    if (this.deps.store.wasAnalyzed(messageID)) return
     if (this.skip(text)) return
     const promise = this.runAnalysis(text, sessionID, messageID)
     this.analyses.set(key, { promise, startedAt: this.now() })
@@ -99,20 +108,33 @@ export class MemoryService {
     if (user.id && this.injected.get(sessionID) === user.id) return null
     if (this.skip(user.text)) return null
 
+    const alreadyAnalyzed = user.id ? store.wasAnalyzed(user.id) : false
     let analysis: ChainResult | null = null
-    const key = user.id ? `${sessionID}:${user.id}` : undefined
-    const pending = key ? this.analyses.get(key) : undefined
 
-    if (pending) {
-      analysis = await withTimeout(pending.promise, config.analyzer.timeoutMs)
-      if (key) this.analyses.delete(key)
-    } else if (user.id) {
-      analysis = await withTimeout(this.runAnalysis(user.text, sessionID, user.id), config.analyzer.timeoutMs)
+    if (alreadyAnalyzed) {
+      log.debug("prompt was analyzed before; using local recall", { sessionID, messageID: user.id })
+    } else {
+      const key = user.id ? `${sessionID}:${user.id}` : undefined
+      const pending = key ? this.analyses.get(key) : undefined
+
+      if (pending) {
+        analysis = await withTimeout(pending.promise, config.analyzer.timeoutMs)
+        if (key) this.analyses.delete(key)
+      } else if (user.id) {
+        analysis = await withTimeout(this.runAnalysis(user.text, sessionID, user.id), config.analyzer.timeoutMs)
+      }
+
+      if (analysis) {
+        this.applyWrites(analysis.value, sessionID, user.id)
+        if (user.id) {
+          await store
+            .markAnalyzed(user.id)
+            .catch((error) => log.warn("failed to record an analyzed prompt", { error: String(error) }))
+        }
+      }
     }
 
-    if (analysis) {
-      this.applyWrites(analysis.value, sessionID, user.id)
-    } else {
+    if (!analysis && !alreadyAnalyzed) {
       this.lastAnalysisError = "analyzer unavailable"
       log.debug("analyzer unavailable; using local keyword recall", { sessionID })
     }
@@ -153,13 +175,14 @@ export class MemoryService {
     })
     if (block && hits.length > 0) {
       void store.touch(hits.map((hit) => hit.id)).catch(() => undefined)
-      log.debug("injected memory", {
+      log.info("injected memory", {
         sessionID,
         memories: hits.length,
         topics: knowledge.topics.length,
         sessions: knowledge.sessions.length,
         chunks: knowledge.chunks.length,
         originals: originals.length,
+        chars: block.length,
         source: analysis ? "analyzer" : "fallback",
       })
     }
@@ -223,6 +246,74 @@ export class MemoryService {
     return result
   }
 
+  /**
+   * Analyzes the assistant's final answer and writes durable facts.
+   * Only the final answer is passed in; tool calls and intermediate steps never reach here.
+   */
+  async analyzeAssistantReply(input: AssistantReplyInput): Promise<void> {
+    const { config, chain, store, log, projectId } = this.deps
+    const { sessionID, assistantMessageID } = input
+    if (config.privacy.excludedSessions.includes(sessionID)) return
+    if (!config.quality.autoSave) return
+    if (this.assistantInFlight.has(assistantMessageID)) return
+    const rawAnswer = config.privacy.redact ? redactText(input.answer) : input.answer
+    const answer = rawAnswer.trim()
+    if (answer === "") return
+    if (store.wasAnalyzed(assistantMessageID)) return
+
+    this.assistantInFlight.add(assistantMessageID)
+    try {
+      const question = (config.privacy.redact ? redactText(input.question) : input.question).trim()
+      const seen = new Map<number, SearchHit>()
+      for (const query of [question, answer.slice(0, 1500)]) {
+        if (query.trim() === "") continue
+        for (const hit of store.search(query, { projectId, limit: 5 })) {
+          if (!seen.has(hit.id)) seen.set(hit.id, hit)
+        }
+      }
+      const existingMemories = [...seen.values()]
+        .filter((record): record is SearchHit & { key: string } => record.key !== null)
+        .slice(0, 30)
+        .map((record) => ({ key: record.key, content: record.content.slice(0, 180) }))
+      const prompts = buildAnswerPrompts({
+        question,
+        answer,
+        projectId,
+        existingKeys: store.keys(projectId),
+        existingMemories,
+        maxChars: config.analyzer.maxInputChars,
+      })
+      const result = await chain.analyze(prompts)
+      if (!result) {
+        this.lastAnalysisError = "all analyzer links failed"
+        log.debug("assistant analysis unavailable", { sessionID, messageID: assistantMessageID })
+        return
+      }
+      this.lastAnalysisAt = this.now()
+      this.lastAnalysisError = null
+      const facts = result.value.write.facts.filter((fact) => fact.action !== "delete")
+      this.applyWrites(
+        { write: { needed: result.value.write.needed, facts }, retrieve: { needed: false, queries: [] } },
+        sessionID,
+        assistantMessageID,
+        "assistant",
+      )
+      await store
+        .markAnalyzed(assistantMessageID)
+        .catch((error) => log.warn("failed to record an analyzed answer", { error: String(error) }))
+      if (facts.length > 0) {
+        log.info("analysis", { sessionID, source: "assistant", link: result.label, facts: facts.length, queries: 0 })
+      } else {
+        log.debug("assistant analysis complete", { sessionID, messageID: assistantMessageID, link: result.label })
+      }
+    } catch (error) {
+      this.lastAnalysisError = error instanceof Error ? error.message : String(error)
+      log.warn("assistant analysis failed", { sessionID, error: this.lastAnalysisError })
+    } finally {
+      this.assistantInFlight.delete(assistantMessageID)
+    }
+  }
+
   diagnostics(): ServiceDiagnostics {
     return {
       analyzer: this.deps.chain.status(),
@@ -251,13 +342,13 @@ export class MemoryService {
       this.lastAnalysisAt = this.now()
       this.lastAnalysisError = result ? null : "all analyzer links failed"
       if (result) {
-        log.debug("analysis complete", {
-          sessionID,
-          messageID,
-          link: result.label,
-          facts: result.value.write.facts.length,
-          queries: result.value.retrieve.queries.length,
-        })
+        const facts = result.value.write.facts.length
+        const queries = result.value.retrieve.queries.length
+        if (facts > 0 || queries > 0) {
+          log.info("analysis", { sessionID, link: result.label, facts, queries })
+        } else {
+          log.debug("analysis complete", { sessionID, messageID, link: result.label, facts, queries })
+        }
       }
       return result
     } catch (error) {
@@ -267,7 +358,12 @@ export class MemoryService {
     }
   }
 
-  private applyWrites(analysis: Analysis, sessionID: string, messageID: string | undefined): void {
+  private applyWrites(
+    analysis: Analysis,
+    sessionID: string,
+    messageID: string | undefined,
+    sourceType: MemorySourceType = "conversation",
+  ): void {
     const { config, queue, projectId, log } = this.deps
     if (!config.quality.autoSave) return
     const forgotten = this.deps.knowledge.forgottenTerms()
@@ -313,7 +409,7 @@ export class MemoryService {
             content: fact.content,
             importance: fact.importance,
             confidence: fact.confidence,
-            source: { type: "conversation", sessionId: sessionID, messageId: messageID ?? null },
+            source: { type: sourceType, sessionId: sessionID, messageId: messageID ?? null },
             ...(fact.key ? { key: fact.key } : {}),
             ...(fact.action === "update" ? { action: "update" as const, supersedes: fact.key ?? null } : {}),
           },

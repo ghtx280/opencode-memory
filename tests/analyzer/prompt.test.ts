@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { buildPrompts } from "../../src/analyzer/prompt"
+import { buildAnswerPrompts, buildPrompts } from "../../src/analyzer/prompt"
 
 test("includes project, existing keys and the message", () => {
   const prompts = buildPrompts({
@@ -47,4 +47,25 @@ test("passes existing memory contents so updates keep every detail", () => {
   expect(prompts.system).toContain("keep every still-true detail")
   expect(prompts.system).toContain("NEW specific key")
   expect(prompts.system).toContain("EXACT language")
+})
+
+
+test("builds strict answer prompts with question, answer and update hints", () => {
+  const prompts = buildAnswerPrompts({
+    question: "Яка в мене ОС?",
+    answer: "У тебе Fedora 43.",
+    projectId: null,
+    existingKeys: ["os"],
+    existingMemories: [{ key: "os", content: "User's OS is Fedora 42" }],
+    maxChars: 1000,
+  })
+  expect(prompts.user).toContain("User question:")
+  expect(prompts.user).toContain("Яка в мене ОС?")
+  expect(prompts.user).toContain("Assistant final answer:")
+  expect(prompts.user).toContain("У тебе Fedora 43.")
+  expect(prompts.user).toContain("- os: User's OS is Fedora 42")
+  expect(prompts.system).toContain("Never invent facts")
+  expect(prompts.system).toContain("action=\"update\"")
+  expect(prompts.system).toContain("write.needed=false")
+  expect(prompts.combined.startsWith(prompts.system)).toBe(true)
 })

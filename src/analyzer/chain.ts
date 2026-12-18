@@ -73,6 +73,7 @@ export class AnalyzerChain {
     return this.run(request, parseAnalysis)
   }
 
+
   /**
    * Runs the chain with a custom response parser. The analyzer prompt and schema are
    * caller-defined, so the same chain powers memory analysis and session indexing.

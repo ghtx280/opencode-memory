@@ -1,102 +1,102 @@
-# Архітектура `opencode-memory`
+# Architecture of `opencode-memory`
 
-План реалізації, ґрунтований на перевірених можливостях OpenCode V2
-(див. [`docs/research.md`](research.md)). Кожна секція описує **реалізований** (на момент написання —
-спайк) або **плановий** механізм; нічого не видається за робоче без перевірки.
+Implementation plan based on verified OpenCode V2 capabilities
+(see [`docs/research.md`](research.md)). Each section describes an **implemented** (at the time of writing —
+the spike) or **planned** mechanism; nothing is presented as working without verification.
 
 ---
 
-## 1. Принципи
+## 1. Principles
 
-1. **Не вантажити все.** У контекст потрапляє лише те, що релевантне запиту, у межах бюджета токенів.
-2. **Пам'ять не блокує роботу.** Будь-яка помилка пам'яті (Analyzer, БД, пошук) не ламає сесію.
-3. **Джерело завжди видно.** Кожен спогад має посилання на сесію/повідомлення.
-4. **Проєктна пам'ять не протікає.** `scope=project` записи живуть під `project_id`.
-5. **Мінімум зовнішніх даних.** На OpenRouter йде лише те, що потрібно для аналізу, після редакції.
+1. **Don't load everything.** Only what is relevant to the request enters the context, within the token budget.
+2. **Memory does not block work.** Any memory failure (Analyzer, DB, search) does not break the session.
+3. **The source is always visible.** Every memory has a reference to its session/message.
+4. **Project memory does not leak.** `scope=project` records live under `project_id`.
+5. **Minimum external data.** Only what is needed for analysis goes to OpenRouter, after redaction.
 
-## 2. Структура модулів
+## 2. Module structure
 
 ```
 src/
-  index.ts              # Plugin.define: реєстрація хуків, команд, ініціалізація
-  rpc.ts                # Rpc.define("opencode-memory") — контракт GUI ↔ сервер
-  gui.tsx               # GUI-частина для десктопу (Panel + Command), збірка → dist/gui-experimental.cjs
-  config.ts             # нормалізація опцій + env, валідація, дефолти
-  logging.ts            # логгер без чутливих даних (redaction)
+  index.ts              # Plugin.define: hook/command registration, initialization
+  rpc.ts                # Rpc.define("opencode-memory") — GUI ↔ server contract
+  gui.tsx               # GUI part for desktop (Panel + Command), build → dist/gui-experimental.cjs
+  config.ts             # option + env normalization, validation, defaults
+  logging.ts            # logger without sensitive data (redaction) + daily files with rotation
   db/
-    sqlite.ts           # адаптер bun:sqlite | node:sqlite  [реалізовано]
-    database.ts         # підключення, WAL, міграції, mutex на запис
-    migrations.ts       # масив версій схеми (user_version)
+    sqlite.ts           # bun:sqlite | node:sqlite adapter  [implemented]
+    database.ts         # connection, WAL, migrations, write mutex
+    migrations.ts       # array of schema versions (user_version)
   memory/
-    types.ts            # Memory, Scope, Category, джерела
-    store.ts            # CRUD memories, dedupe, update, історія, видалення
-    search.ts           # FTS5-пошук + фільтри (scope/project/категорія/дата/важливість)
-    quality.ts          # нормалізація, similarity-дублікати, суперечності, importance
+    types.ts            # Memory, Scope, Category, sources
+    store.ts            # memories CRUD, dedupe, update, history, deletion
+    search.ts           # FTS5 search + filters (scope/project/category/date/importance)
+    quality.ts          # normalization, similarity duplicates, conflicts, importance
   analyzer/
-    schema.ts           # JSON-схема відповіді + валідатор
-    client.ts           # OpenRouter-клієнт (fetch, timeout, retry, 429)
-    prompt.ts           # системний промпт аналізатора
+    schema.ts           # response JSON schema + validator
+    client.ts           # OpenRouter client (fetch, timeout, retry, 429)
+    prompt.ts           # analyzer system prompt
   context/
-    builder.ts          # збірка компактного контексту під бюджет токенів
-    injector.ts         # інжект у context-hook (once per turn)
+    builder.ts          # assembly of compact context within the token budget
+    injector.ts         # injection into context hook (once per turn)
   indexing/
-    indexer.ts          # фонова індексація сесій (incremental)
-    chunker.ts          # розбиття повідомлень на логічні фрагменти
-    summarizer.ts       # L1/L2/L3 описи через analyzer
+    indexer.ts          # background session indexing (incremental)
+    chunker.ts          # splitting messages into logical fragments
+    summarizer.ts       # L1/L2/L3 descriptions via analyzer
   privacy/
-    redact.ts           # локальний фільтр чутливої інформації
-    policy.ts           # виключення сесій/категорій, що йде назовні
+    redact.ts           # local filter for sensitive information
+    policy.ts           # exclusions of sessions/categories going externally
   commands/
-    memory.ts           # команда "memory" + парсер підкоманд (TUI/десктоп/CLI)
+    memory.ts           # "memory" command + subcommand parser (TUI/desktop/CLI)
   queue/
-    writer.ts           # асинхронна черга запису з retry/backoff
+    writer.ts           # asynchronous write queue with retry/backoff
 ```
 
-Принцип: жоден модуль не імпортує `@opencode/plugin` (крім `index.ts` і типів) — бізнес-логіка
-тестується без сервера.
+Principle: no module imports `@opencode/plugin` (except `index.ts` and types) — business logic
+is testable without a server.
 
-### 2.1 Структура пакета (десктоп + CLI)
+### 2.1 Package structure (desktop + CLI)
 
 ```jsonc
 {
   "name": "opencode-memory",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",                       // серверна частина (працює і в десктопі, і в терміналі)
-    "./rpc": "./src/rpc.ts",                     // контракт для GUI/TUI/зовнішніх клієнтів
-    "./gui-experimental": "./dist/gui-experimental.cjs"   // нативний UI десктопу (потрібен бандл)
+    ".": "./src/index.ts",                       // server part (works in both desktop and terminal)
+    "./rpc": "./src/rpc.ts",                     // contract for GUI/TUI/external clients
+    "./gui-experimental": "./dist/gui-experimental.cjs"   // native desktop UI (bundle required)
   },
   "files": ["src", "dist"],
   "devDependencies": {
     "@opencode/plugin": "2.3.2",
-    "vite": "^7", "vite-plugin-solid": "^2", "solid-js": "^1.9"   // лише для збірки GUI
+    "vite": "^7", "vite-plugin-solid": "^2", "solid-js": "^1.9"   // for GUI build only
   }
 }
 ```
 
-- Серверна частина — **єдине джерело істини** пам'яті: вона працює в тому сервері, який обслуговує
-  і десктоп, і термінал (зараз це один і той самий процес — див. `docs/research.md` §11).
-- GUI-частина — лише подання: читає дані через `ctx.client.rpc(Memory)` і не має власного стану.
-- Плагін має бути вказаний у **глобальному** `~/.config/opencode/opencode.json(c)`, щоб GUI-частина
-  з'явилася в кожному вікні десктопу.
+- The server part is the **single source of truth** for memory: it runs in the server that serves
+  both desktop and terminal (currently this is the same process — see `docs/research.md` §11).
+- The GUI part is presentation only: it reads data via `ctx.client.rpc(Memory)` and has no state of its own.
+- The plugin must be listed in the **global** `~/.config/opencode/opencode.json(c)` so that the GUI part
+  appears in every desktop window.
 
-## 3. Схема бази даних (SQLite + FTS5)
+## 3. Database schema (SQLite + FTS5)
 
-Файл: `~/.local/share/opencode/memory/memory.db` (XDG), `PRAGMA journal_mode=WAL`,
+File: `~/.local/share/opencode/memory/memory.db` (XDG), `PRAGMA journal_mode=WAL`,
 `PRAGMA foreign_keys=ON`, `PRAGMA busy_timeout=5000`.
 
 ```sql
--- основні спогади
+-- main memories
 CREATE TABLE memories (
   id            INTEGER PRIMARY KEY,
   scope         TEXT NOT NULL,          -- 'global' | 'project'
-  project_id    TEXT,                   -- NULL для global
+  project_id    TEXT,                   -- NULL for global
   category      TEXT NOT NULL,          -- global: identity|preferences|technical|personal|goals|other
                                       -- project: architecture|technical-decisions|dependencies|
                                       --           configuration|conventions|todo|bugs-solutions|other
-  content       TEXT NOT NULL,          -- канонічний текст факту
-  key           TEXT,                   -- нормалізований ключ теми (для оновлення/суперечностей)
-  content_hash  TEXT NOT NULL,          -- sha256 нормалізованого тексту
+  content       TEXT NOT NULL,          -- canonical text of the fact
+  key           TEXT,                   -- normalized topic key (for updates/conflicts)
+  content_hash  TEXT NOT NULL,          -- sha256 of the normalized text
   importance    INTEGER NOT NULL,       -- 1..5
   confidence    REAL NOT NULL,          -- 0..1
   status        TEXT NOT NULL,          -- 'active' | 'superseded' | 'deleted' | 'conflicted'
@@ -112,14 +112,14 @@ CREATE INDEX idx_memories_scope_project ON memories(scope, project_id, status);
 CREATE INDEX idx_memories_category ON memories(category, status);
 CREATE UNIQUE INDEX idx_memories_hash ON memories(scope, IFNULL(project_id,''), content_hash);
 
--- історія змін важливих фактів
+-- history of changes to important facts
 CREATE TABLE memory_history (
   id INTEGER PRIMARY KEY, memory_id INTEGER NOT NULL REFERENCES memories(id),
   action TEXT NOT NULL,            -- 'created'|'updated'|'superseded'|'deleted'|'conflict'
   old_content TEXT, new_content TEXT, reason TEXT, created_at INTEGER NOT NULL
 );
 
--- пошук
+-- search
 CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='id');
 CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
   INSERT INTO memories_fts(rowid, content) VALUES (new.id, new.content);
@@ -132,16 +132,16 @@ CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN
   INSERT INTO memories_fts(rowid, content) VALUES (new.id, new.content);
 END;
 
--- L1: індекс сесій
+-- L1: session index
 CREATE TABLE sessions (
   session_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT,
   summary TEXT, topics TEXT, message_count INTEGER, chunk_count INTEGER,
-  indexed_through TEXT,             -- id останнього проіндексованого повідомлення
+  indexed_through TEXT,             -- id of the last indexed message
   created_at INTEGER, updated_at INTEGER
 );
 CREATE VIRTUAL TABLE sessions_fts USING fts5(title, summary, topics);
 
--- L2: теми та знання
+-- L2: topics and knowledge
 CREATE TABLE topics (
   id INTEGER PRIMARY KEY, session_id TEXT, project_id TEXT NOT NULL,
   title TEXT NOT NULL, summary TEXT, kind TEXT,  -- 'topic'|'fact'|'decision'|'conclusion'
@@ -149,7 +149,7 @@ CREATE TABLE topics (
 );
 CREATE VIRTUAL TABLE topics_fts USING fts5(title, summary, rationale);
 
--- L3: фрагменти повідомлень
+-- L3: message fragments
 CREATE TABLE chunks (
   id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, project_id TEXT NOT NULL,
   message_id TEXT NOT NULL, message_index INTEGER NOT NULL,
@@ -158,39 +158,39 @@ CREATE TABLE chunks (
 );
 CREATE VIRTUAL TABLE chunks_fts USING fts5(summary, preview);
 
--- інкрементальна індексація
+-- incremental indexing
 CREATE TABLE indexed_messages (
   message_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
   hash TEXT NOT NULL, indexed_at INTEGER NOT NULL
 );
 
--- черга запису (переживає рестарт)
+-- write queue (survives restart)
 CREATE TABLE pending_writes (
   id INTEGER PRIMARY KEY, payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
   next_attempt_at INTEGER NOT NULL, created_at INTEGER NOT NULL
 );
 
--- службове
+-- service data
 CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ```
 
-Міграції — масив об'єктів `{ version, up(db) }`, застосування через `PRAGMA user_version`;
-кожна міграція в одній транзакції.
+Migrations — an array of objects `{ version, up(db) }`, applied via `PRAGMA user_version`;
+each migration runs in a single transaction.
 
-### 3.1 Ієрархія пошуку
+### 3.1 Search hierarchy
 
-| Рівень | Таблиця | Що дає | Коли відкриваємо |
+| Level | Table | What it provides | When we open it |
 | --- | --- | --- | --- |
-| L1 | `sessions` + `sessions_fts` | яка сесія про тему | завжди, перший крок |
-| L2 | `topics` + `topics_fts` | теми, факти, рішення, причини | якщо L1 дав кандидатів |
-| L3 | `chunks` + `chunks_fts` | конкретний фрагмент + `message_id` | якщо потрібна цитата/деталі |
-| Original | `ctx.session.context()` | оригінальний текст повідомлення | тільки коли L2/L3 недостатньо |
+| L1 | `sessions` + `sessions_fts` | which session is about the topic | always, first step |
+| L2 | `topics` + `topics_fts` | topics, facts, decisions, rationales | if L1 produced candidates |
+| L3 | `chunks` + `chunks_fts` | specific fragment + `message_id` | if a quote/details are needed |
+| Original | `ctx.session.context()` | original message text | only when L2/L3 is insufficient |
 
-Пошук завжди фільтрується: `scope`, `project_id`, `category`, `importance >= min`, дата.
+Search is always filtered: `scope`, `project_id`, `category`, `importance >= min`, date.
 
-## 4. Конфігурація
+## 4. Configuration
 
-Опції плагіна (`opencode.json` → `plugins[].options`) + env-перемінні.
+Plugin options (`opencode.json` → `plugins[].options`) + env variables.
 
 ```jsonc
 {
@@ -203,7 +203,7 @@ CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         "openrouter": {
           "model": "baidu/ernie-5.5-flash-preview:free",
           "baseUrl": "https://openrouter.ai/api/v1",
-          "apiKeyEnv": "OPENROUTER_API_KEY",     // ключ лише з env
+          "apiKeyEnv": "OPENROUTER_API_KEY",     // key from env only
           "useOpenCodeCredential": true,          // fallback: ctx.integration.connection("openrouter")
           "structuredOutput": "auto"              // 'json_schema' | 'json_object' | 'auto'
         },
@@ -220,55 +220,64 @@ CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                                         "architecture","technical-decisions","dependencies","configuration",
                                         "conventions","todo","bugs-solutions"]
         },
-        "logging": { "level": "info" }
+        "logging": {
+          "level": "info",
+          "file": "~/.local/share/opencode/memory/logs/memory.log", // or a directory
+          "daily": true,          // memory-YYYY-MM-DD.log
+          "keepDays": 14,         // older files are deleted
+          "maxFileBytes": 5242880 // after the limit, the day's file stops growing
+        }
       }
     }
   ]
 }
 ```
 
-Правила:
+Rules:
 
-- **API key** береться з `OPENROUTER_API_KEY` (env) або з активної інтеграції OpenCode.
-  Ключ **ніколи** не пишеться в БД, не логується і не потрапляє в `ctx.options`.
-- `enabled: false` або відсутність ключа → плагін працює в «read-only / no-op» режимі:
-  пошук і локальні команди працюють, автоматичний аналіз — ні.
-- Усі значення мають дефолти; некоректна опція → warning у лог + дефолт (не падіння).
+- The **API key** is taken from `OPENROUTER_API_KEY` (env) or from the active OpenCode integration.
+  The key is **never** written to the DB, logged, or included in `ctx.options`.
+- `enabled: false` or a missing key → the plugin runs in "read-only / no-op" mode:
+  search and local commands work, automatic analysis does not.
+- All values have defaults; an invalid option → warning to the log + default (no crash).
+- `logging.file`: if it is a directory, files are named `memory-YYYY-MM-DD.log`; `keepDays`
+  limits history depth, `maxFileBytes` — the size of a single day. Logs are written synchronously,
+  but their volume is bounded (one or two lines per turn at `info` level).
 
-## 5. Потоки
+## 5. Flows
 
-### 5.1 Нове повідомлення → WRITE + RETRIEVE
+### 5.1 New message → WRITE + RETRIEVE
 
 ```
 prompt hook (async)
   └─► MemoryService.handlePrompt(sessionID, messageID, text)
-        1. privacy.redact(text)                     — локально, без зовнішніх викликів
-        2. if session/category виключено → skip
-        3. analyzer.analyze({ text, projectId, existingKeys })   ← єдиний зовнішній виклик
-             • timeout (timeouts.analyzerMs), max 1 retry з backoff
-             • 429/5xx → повернути "unknown" (не блокуємо), лічити помилки
-             • валідація відповіді JSON-схемою; невалидний JSON → 1 retry з жорсткішим промптом → skip
-        4. WRITE: facts[] → queue.enqueue(writeFact)             ← асинхронно, не блокує
+        1. privacy.redact(text)                     — locally, without external calls
+        2. if session/category excluded → skip
+        3. analyzer.analyze({ text, projectId, existingKeys })   ← the only external call
+             • timeout (timeouts.analyzerMs), max 1 retry with backoff
+             • 429/5xx → return "unknown" (do not block), count errors
+             • validate response with JSON schema; invalid JSON → 1 retry with stricter prompt → skip
+        4. WRITE: facts[] → queue.enqueue(writeFact)             ← asynchronous, non-blocking
         5. RETRIEVE: queries[] → search.global + search.project
-             → buildContext(...) з бюджетом токенів
+             → buildContext(...) within the token budget
              → pending.set(sessionID, { messageID, snippet })
 ```
 
-Аналізатор викликається **одним** запитом і повертає і `write`, і `retrieve` (як у вимогах).
+The analyzer is called in **one** request and returns both `write` and `retrieve` (as in the requirements).
 
-### 5.2 Інжект контексту
+### 5.2 Context injection
 
 ```
 context hook (async)
   └─► MemoryService.buildInjection(sessionID, event.messages)
-        • останнє user-повідомлення → його id (msg_…)
-        • якщо id != останньому проаналізованому → інжект (один раз на хід)
-        • інакше — нічого (не дублюємо в агентному циклі)
-        • fallback: якщо prompt-hook не спрацював (напр. команда) — аналізуємо прямо тут
+        • last user message → its id (msg_…)
+        • if id != last analyzed → inject (once per turn)
+        • otherwise — nothing (do not duplicate in the agent loop)
+        • fallback: if prompt hook did not fire (e.g. a command) — analyze right here
         • event.system.push({ type: "text", text: "<memory>…</memory>" })
 ```
 
-Інжектований блок має маркери походження:
+The injected block has provenance markers:
 
 ```
 <memory scope="global" category="technical">
@@ -277,97 +286,97 @@ context hook (async)
 ```
 
 `injectMode`:
-- `system` (дефолт) — `event.system.push`;
-- `user` — додається повідомленням у `event.messages` (канал користувача; безпечніше проти
-  prompt-injection, але змінює нумерацію turns).
+- `system` (default) — `event.system.push`;
+- `user` — added as a message in `event.messages` (user channel; safer against
+  prompt-injection, but changes turn numbering).
 
-### 5.3 Фонова індексація (Етап 4)
+### 5.3 Background indexing (Stage 4)
 
 ```
-experimental.idle hook (fallback: подія session.idle)
+experimental.idle hook (fallback: session.idle event)
   └─► Indexer.indexSession(sessionID)
-        • ctx.session.context({sessionID}) → повідомлення
-        • фільтр: user/assistant/synthetic, без tool-дампів і великих вкладень
-        • для кожного нового/зміненого повідомлення (hash у indexed_messages):
-            – chunker → фрагменти (L3) + summary (через analyzer, батчами)
-            – L2: теми/факти/рішення (батчами, з посиланнями на message_id)
-        • L1: summary сесії + topics (один виклик analyzer на сесію, зберігається в sessions)
-        • інкрементальність: indexed_messages + sessions.indexed_through
-        • дочірні сесії (parentID) індексуються окремо, зв'язок preserved
+        • ctx.session.context({sessionID}) → messages
+        • filter: user/assistant/synthetic, without tool dumps and large attachments
+        • for each new/changed message (hash in indexed_messages):
+            – chunker → fragments (L3) + summary (via analyzer, in batches)
+            – L2: topics/facts/decisions (in batches, with message_id references)
+        • L1: session summary + topics (one analyzer call per session, stored in sessions)
+        • incrementality: indexed_messages + sessions.indexed_through
+        • child sessions (parentID) are indexed separately, linkage preserved
 ```
 
-Обмеження: індексація — у фоні (після idle), не блокує сесію; при помилці — retry з backoff,
-запис у `pending_writes`.
+Limitation: indexing runs in the background (after idle), does not block the session; on error — retry with backoff,
+written to `pending_writes`.
 
-### 5.4 Пошук і збірка контексту
+### 5.4 Search and context assembly
 
 ```
-search(query, scope) → кандидати з FTS5 (bm25) + фільтри
-  → L1 сесії (top 3) → L2 теми/рішення (top 5) → L3 чанки (top 5)
-  → якщо для L3 потрібен оригінал: ctx.session.context({sessionID}) → знайти message_id → slice
-  → dedupe за content_hash → сортування за (importance, confidence, bm25, recency)
-  → buildContext: укладається в context.budgetTokens (за замовчуванням 2000)
-  → формат: компактні рядки + посилання на джерела
+search(query, scope) → candidates from FTS5 (bm25) + filters
+  → L1 sessions (top 3) → L2 topics/decisions (top 5) → L3 chunks (top 5)
+  → if L3 needs the original: ctx.session.context({sessionID}) → find message_id → slice
+  → dedupe by content_hash → sort by (importance, confidence, bm25, recency)
+  → buildContext: fits within context.budgetTokens (default 2000)
+  → format: compact lines + source references
 ```
 
-Оцінка бюджета — приблизна (символи/4), без залежності на токенайзер.
+The budget estimate is approximate (characters/4), with no tokenizer dependency.
 
-### 5.5 Команда `/memory`
+### 5.5 The `/memory` command
 
-Реєструємо **одну** команду `memory` (TUI передає решту в `prompt.text`), підкоманди:
+We register **one** command `memory` (TUI passes the rest in `prompt.text`), with subcommands:
 
-| Команда | Дія |
+| Command | Action |
 | --- | --- |
-| `/memory` | огляд: що збережено, розмір БД, стан analyzer'а |
-| `/memory search <query>` | пошук по global+project (FTS5), з джерелами |
-| `/memory list [--scope global\|project] [--category X] [--limit N]` | список спогадів |
-| `/memory stats` | статистика: кількість, розподіл по категоріях/скоупах, топ-джерела |
-| `/memory inspect <id>` | деталі запису + джерело (сесія/повідомлення) + історія змін |
-| `/memory delete <id>` | видалення (soft-delete + запис в історію) |
-| `/memory forget <query>` | видалення за входженням (для GDPR-подібного «забудь») |
-| `/memory reindex [sessionID]` | переіндексація сесії/проєкту |
-| `/memory privacy` | що саме йде назовні, які фільтри активні |
+| `/memory` | overview: what is stored, DB size, analyzer state |
+| `/memory search <query>` | search across global+project (FTS5), with sources |
+| `/memory list [--scope global\|project] [--category X] [--limit N]` | list memories |
+| `/memory stats` | statistics: counts, distribution by category/scope, top sources |
+| `/memory inspect <id>` | record details + source (session/message) + change history |
+| `/memory delete <id>` | deletion (soft-delete + history entry) |
+| `/memory forget <query>` | deletion by substring match (for GDPR-like "forget") |
+| `/memory reindex [sessionID]` | reindex a session/project |
+| `/memory privacy` | exactly what goes externally and which filters are active |
 
-Вивід — через `ctx.session.synthetic({ sessionID, text })` (синтетичне повідомлення бачить модель). **[V]**
+Output goes through `ctx.session.synthetic({ sessionID, text })` (the model sees the synthetic message). **[V]**
 
-Fallback для клієнтів, які не диспатчать плагін-команди (`opencode run "/memory …"`): у `prompt`-хуці
-текст `/memory …` розпізнається, команда виконується, а промпт замінюється результатом
-(опція `commandFallback`, дефолт `true`).
+Fallback for clients that do not dispatch plugin commands (`opencode run "/memory …"`): in the `prompt` hook
+the text `/memory …` is recognized, the command is executed, and the prompt is replaced with the result
+(option `commandFallback`, default `true`).
 
-### 5.6 UI: крок «Згадую» у сесії
+### 5.6 UI: the "Recalling" step in a session
 
-Повноцінний GUI (окрема панель десктопу) **не робимо на цьому етапі**. Замість нього —
-найближчий підтримуваний V2-механізм: **tool-крок**.
+We **do not build** a full GUI (a separate desktop panel) **at this stage**. Instead —
+the closest supported V2 mechanism: a **tool step**.
 
-- Зареєстровано інструмент `memory_search` (namespace `memory`). Коли модель або команда
-  його викликає, у сесії з'являється звичайний крок інструмента, а `context.progress({
-  status: "Згадую…" })` показує статус.
-- Автоматичне підвантаження перед відповіддю лишається **невидимим** (хук `context`):
-  нуль зайвих токенів, нуль шуму в історії. Це свідомий вибір, а не недоробка.
-- Скільки разів пам'ять реально використана, видно в `/memory inspect <id>` (`used: N`)
-  і в `/memory stats`.
+- A `memory_search` tool is registered (namespace `memory`). When the model or command
+  invokes it, a regular tool step appears in the session, and `context.progress({
+  status: "Recalling…" })` shows the status.
+- Automatic pre-response injection remains **invisible** (the `context` hook):
+  zero extra tokens, zero noise in history. This is a deliberate choice, not an omission.
+- How many times memory was actually used is visible in `/memory inspect <id>` (`used: N`)
+  and in `/memory stats`.
 
-Чому не «справжній» крок на кшталт «Міркування»: у V2 немає API, щоб додати довільний
-елемент таймлайну. `session.status` має лише `idle | retry | busy`; `session.synthetic`
-створює повідомлення, яке потрапляє і в історію, і в контекст моделі. Деталі — у
+Why not a "real" step like "Reasoning": V2 has no API to add an arbitrary
+timeline element. `session.status` only has `idle | retry | busy`; `session.synthetic`
+creates a message that lands both in history and in the model's context. Details — in
 `docs/research.md` §13.
 
-GUI-частина (`./gui-experimental`) залишається опційною на майбутнє: серверна частина вже
-відокремлена від подання, тож панель можна додати без переписування логіки.
+The GUI part (`./gui-experimental`) remains optional for the future: the server part is already
+separated from presentation, so a panel can be added without rewriting the logic.
 
-### 5.7 RPC (на майбутнє, не реалізовано)
+### 5.7 RPC (for the future, not implemented)
 
-Коли з'явиться GUI або зовнішній клієнт, контракт `Rpc.define("opencode-memory")` дасть
-типізовані `search/list/stats/inspect/remove` та подію `updated`. Зараз ці операції
-доступні через команду `/memory` і tool `memory_search`, тому RPC не додаємо передчасно.
+When a GUI or external client appears, the `Rpc.define("opencode-memory")` contract will provide
+typed `search/list/stats/inspect/remove` and an `updated` event. Currently these operations
+are available via the `/memory` command and the `memory_search` tool, so we do not add RPC prematurely.
 
-## 6. Контракт Analyzer
-## 6. Контракт Analyzer
+## 6. Analyzer Contract
+## 6. Analyzer Contract
 
-Один виклик → два блоки (WRITE + RETRIEVE). Модель **не зашита в код**: усе задається
-конфігурацією як ланцюжок (див. §6.1).
+One call → two blocks (WRITE + RETRIEVE). The model is **not hardcoded**: everything is configured
+as a chain (see §6.1).
 
-### 6.1 Ланцюжок моделей (fallback chain)
+### 6.1 Model chain (fallback chain)
 
 ```jsonc
 "analyzer": {
@@ -385,30 +394,30 @@ GUI-частина (`./gui-experimental`) залишається опційно�
 }
 ```
 
-Семантика:
+Semantics:
 
-1. Запит іде по ланцюжку згори вниз. Успіх → цей елемент стає «бажаним» і запам'ятовується.
-2. Помилка (timeout, 429, 402, 404, 5xx, невалідний JSON після `maxRetries`) → елемент
-   позначається «нездоровим» на `cooldownMs` і запит переходить до наступного.
-3. «Нездорові» елементи пропускаються, доки не мине cooldown (стан — у пам'яті процесу,
-   тому після рестарту ланцюжок знову пробується з початку).
-4. Якщо впали всі — пам'ять просто не спрацьовує цього разу (`degraded`), сесія працює далі.
-   У `/memory` видно стан ланцюжка й останню помилку (без чутливих даних).
+1. The request goes down the chain from top to bottom. Success → this element becomes "preferred" and is remembered.
+2. An error (timeout, 429, 402, 404, 5xx, invalid JSON after `maxRetries`) → the element
+   is marked "unhealthy" for `cooldownMs` and the request moves to the next one.
+3. "Unhealthy" elements are skipped until the cooldown expires (state is in process memory,
+   so after a restart the chain is tried from the beginning again).
+4. If all fail — memory simply does not engage this time (`degraded`), the session keeps working.
+   `/memory` shows the chain state and the last error (without sensitive data).
 
-`backend: "opencode"` — виклик через `ctx.experimental.generate.text` з
-`model: { providerID, id }`. **Ключі не потрібні**: використовуються провайдери й кредіали
-самого OpenCode (десктоп і термінал бачать ті самі). Це основний шлях.
+`backend: "opencode"` — a call via `ctx.experimental.generate.text` with
+`model: { providerID, id }`. **No keys needed**: the providers and credentials of
+OpenCode itself are used (desktop and terminal see the same ones). This is the primary path.
 
-`backend: "openai-compatible"` — прямий HTTP до OpenAI-сумісного ендпоінта (Kilo Gateway,
-OpenRouter, локальний сервер). Ключ — лише з `apiKeyEnv` (ім'я змінної оточення); у
-`opencode.json` ключ не пишеться. Дає повний контроль (`response_format: json_schema`).
-Це аварійний шлях, якщо generation API недоступний.
+`backend: "openai-compatible"` — direct HTTP to an OpenAI-compatible endpoint (Kilo Gateway,
+OpenRouter, a local server). The key comes only from `apiKeyEnv` (an environment variable name); the key is
+never written to `opencode.json`. Gives full control (`response_format: json_schema`).
+This is the emergency path when the generation API is unavailable.
 
-Обидва бекенди не прив'язані до конкретної моделі: щоб перемкнутися, достатньо змінити
-`chain` у конфізі й перезавантажити плагін.
+Both backends are not tied to a specific model: to switch, it is enough to change
+`chain` in the config and reload the plugin.
 
-### 6.2 Схема відповіді
-Один виклик → два блоки. Схема (JSON Schema, `strict`):
+### 6.2 Response schema
+One call → two blocks. Schema (JSON Schema, `strict`):
 
 ```jsonc
 {
@@ -470,175 +479,175 @@ OpenRouter, локальний сервер). Ключ — лише з `apiKeyEn
 }
 ```
 
-Правила валідації (власний валідатор, без залежності на zod/effect):
+Validation rules (a custom validator, no dependency on zod/effect):
 
-- `write.needed === false` → `facts` ігнорується;
-- `category` має бути сумісним зі `scope` (категорії global ↔ project) — інакше факт нормалізується
-  у найближчу допустиму категорію;
-- `action: "update"` без `supersedes`/`key` → трактується як `add` з dedupe;
-- невідомі поля → відкидаються, не валять відповідь;
-- невалідний JSON → спроба «repair» (extract first JSON object) → 1 retry → skip із записом у лог.
+- `write.needed === false` → `facts` is ignored;
+- `category` must be compatible with `scope` (global ↔ project categories) — otherwise the fact is normalized
+  to the nearest allowed category;
+- `action: "update"` without `supersedes`/`key` → treated as `add` with dedupe;
+- unknown fields → discarded, they do not fail the response;
+- invalid JSON → attempt to "repair" (extract first JSON object) → 1 retry → skip with a log entry.
 
-## 7. Якість пам'яті
+## 7. Memory quality
 
-| Механізм | Реалізація |
+| Mechanism | Implementation |
 | --- | --- |
-| Дублікати | точний збіг → `content_hash` (unique index); близький → FTS-подібність (Jaccard по токенах) > `dedupeThreshold` → оновлення замість дубля |
-| Оновлення | `action=update` + `key`/`supersedes` → старий запис `status='superseded'`, новий `status='active'`, запис у `memory_history` |
-| Суперечності | два активні факти з однаковим `key`, але різним змістом → обидва лишаються, молодший має `status='conflicted'`, показується в `/memory inspect` (не зливаємо без підстав) |
-| Застарілі | `delete` → `status='deleted'` (soft) + історія; `/memory forget` — видалення за входженням |
-| Джерела | `source_type/session_id/message_id` для кожного запису |
-| Importance/confidence | importance 1..5 (з analyzer + підйом при частому використанні), confidence 0..1, `use_count/last_used_at` |
-| Історія | `memory_history` (created/updated/superseded/deleted/conflict) |
+| Duplicates | exact match → `content_hash` (unique index); close match → FTS-like similarity (Jaccard over tokens) > `dedupeThreshold` → update instead of a duplicate |
+| Updates | `action=update` + `key`/`supersedes` → old record `status='superseded'`, new record `status='active'`, entry in `memory_history` |
+| Conflicts | two active facts with the same `key` but different content → both remain, the newer one has `status='conflicted'`, shown in `/memory inspect` (we do not merge without reason) |
+| Stale | `delete` → `status='deleted'` (soft) + history; `/memory forget` — deletion by substring match |
+| Sources | `source_type/session_id/message_id` for every record |
+| Importance/confidence | importance 1..5 (from analyzer + boost on frequent use), confidence 0..1, `use_count/last_used_at` |
+| History | `memory_history` (created/updated/superseded/deleted/conflict) |
 
-## 8. Надійність
+## 8. Reliability
 
-- **Черга запису**: in-memory FIFO + таблиця `pending_writes` (переживає рестарт); один воркер,
-  retry з backoff (1s, 5s, 30s, 5min), максимум N спроб.
-- **Один writer**: усі записи серіалізовані promise-chain м'ютексом (SQLite `busy_timeout` + WAL).
-- **Транзакції**: кожна логічна операція (факт + історія + FTS) — в одній транзакції.
-- **Ізоляція помилок**: кожен хук обгорнутий у `try/catch`; помилка → лог (без чутливих даних) і продовження.
-- **Відновлення**: `indexed_messages` + `sessions.indexed_through` → індексація не дублює;
-  `pending_writes` → не втрачені факти.
-- **Міграції**: `PRAGMA user_version` + масив міграцій, застосування при відкритті.
-- **Деградація**: analyzer недоступний → режим `memory-degraded` (пошук/команди працюють, запис вимкнено),
-  стан показується в `/memory`.
-- **Обмеження OpenCode**: помилки пам'яті не повинні ламати OpenCode — жоден хук не кидає помилок назовні.
+- **Write queue**: in-memory FIFO + `pending_writes` table (survives restart); a single worker,
+  retry with backoff (1s, 5s, 30s, 5min), maximum N attempts.
+- **Single writer**: all writes are serialized by a promise-chain mutex (SQLite `busy_timeout` + WAL).
+- **Transactions**: each logical operation (fact + history + FTS) runs in a single transaction.
+- **Error isolation**: every hook is wrapped in `try/catch`; an error → log (without sensitive data) and continue.
+- **Recovery**: `indexed_messages` + `sessions.indexed_through` → indexing does not duplicate;
+  `pending_writes` → facts are not lost.
+- **Migrations**: `PRAGMA user_version` + an array of migrations, applied on open.
+- **Degradation**: analyzer unavailable → `memory-degraded` mode (search/commands work, writing is disabled),
+  the state is shown in `/memory`.
+- **OpenCode constraints**: memory errors must not break OpenCode — no hook throws errors outward.
 
-## 9. Приватність
+## 9. Privacy
 
-**Локально**: вся БД у `~/.local/share/opencode/memory/memory.db` (права 0600).
+**Locally**: the entire DB is in `~/.local/share/opencode/memory/memory.db` (permissions 0600).
 
-**Назовні (OpenRouter) йде лише**:
+**Only the following goes externally (to OpenRouter)**:
 
-| Що | Обсяг | Коли |
+| What | Volume | When |
 | --- | --- | --- |
-| Текст останнього повідомлення користувача | до `maxChars` (дефолт 2000), після redact | аналіз WRITE/RETRIEVE |
-| Список ключів/категорій наявних спогадів | без текстів | аналіз WRITE/RETRIEVE |
-| Фрагменти сесії для L2/L3 | до `chunkChars`, після redact | фонова індексація |
+| Last user message text | up to `maxChars` (default 2000), after redact | WRITE/RETRIEVE analysis |
+| List of keys/categories of existing memories | without texts | WRITE/RETRIEVE analysis |
+| Session fragments for L2/L3 | up to `chunkChars`, after redact | background indexing |
 
-**Ніколи не йде назовні**: повна історія сесій, сирі tool-виводи, файли проєкту, повні записи БД,
-API-ключі, ідентифікатори каналів/тенантів.
+**Never goes externally**: full session history, raw tool output, project files, full DB records,
+API keys, channel/tenant identifiers.
 
-**Локальний redact** (`privacy/redact.ts`): e-mail, телефон, API-ключі/токени (sk-…, ghp_…, Bearer …),
-номери карток, IBAN, шляхи до home, імена змінних оточення. Записи, що виглядають як чутливі,
-можуть бути виключені категорією (`excludedCategories`) або сесією (`excludedSessions`).
+**Local redact** (`privacy/redact.ts`): e-mail, phone, API keys/tokens (sk-…, ghp_…, Bearer …),
+card numbers, IBAN, home paths, environment variable names. Records that look sensitive
+can be excluded by category (`excludedCategories`) or by session (`excludedSessions`).
 
-## 10. План етапів
+## 10. Stage plan
 
-| Етап | Зміст | Критерій приймання |
+| Stage | Content | Acceptance criterion |
 | --- | --- | --- |
-| 1 | Дослідження API, спайк | ✅ хуки, інжект, команди, SQLite, OpenRouter/Kilo, десктоп-архітектура перевірено |
-| 2 | Каркас, конфіг, БД, схема, Global/Project memory, базові команди | ✅ реалізовано: 26 тестів зелені, живий прогін у V2 (див. §10) |
-| 3 | Analyzer + WRITE/RETRIEVE + підключення до обробки повідомлень | ✅ реалізовано й перевірено end-to-end (див. §14) |
-| 4 | Фонова індексація, L1/L2/L3, витягування оригінальних фрагментів | ✅ реалізовано й перевірено (див. §15) |
-| 5 | Оновлення фактів, суперечності, dedupe, контроль бюджета | ✅ реалізовано й перевірено (див. §16) |
-| 6 | Тести, документація, інструкція встановлення | тести зелені; README + docs; приклад `opencode.json` |
+| 1 | API research, spike | ✅ hooks, injection, commands, SQLite, OpenRouter/Kilo, desktop architecture verified |
+| 2 | Skeleton, config, DB, schema, Global/Project memory, basic commands | ✅ implemented: 26 tests green, live run in V2 (see §10) |
+| 3 | Analyzer + WRITE/RETRIEVE + wiring into message handling | ✅ implemented and verified end-to-end (see §14) |
+| 4 | Background indexing, L1/L2/L3, extraction of original fragments | ✅ implemented and verified (see §15) |
+| 5 | Fact updates, conflicts, dedupe, budget control | ✅ implemented and verified (see §16) |
+| 6 | Tests, documentation, installation guide | tests green; README + docs; example `opencode.json` |
 
-Критерії готовності зі специфікації (§15) мапляться так:
+Readiness criteria from the specification (§15) map as follows:
 
-1. глобальна пам'ять у іншому проєкті → `scope='global'` + `project_id IS NULL` + пошук без фільтра проєкту;
-2. окрема пам'ять проєкту → `project_id = ctx.location.project.id`;
-3. автоматична індексація → `experimental.idle` → `indexer.indexSession`;
-4. пошук попередніх обговорень → L2/L3 FTS5;
-5. Витягування оригінальних фрагментів → `ctx.session.context` + slice за `message_id`;
-6. не вантажити все → `context.budgetTokens` + `maxResults`;
-7. оновлення застарілих фактів → `memory_history` + `superseded`;
-8. безкоштовна модель OpenRouter → `openrouter.model` (`:free`), структурований JSON;
-9. не блокувати через помилки → try/catch + timeout + degraded-режим;
-10. керування → команда `memory` (+ підкоманди) та інструмент `memory_search` для моделі.
+1. global memory in another project → `scope='global'` + `project_id IS NULL` + search without a project filter;
+2. separate project memory → `project_id = ctx.location.project.id`;
+3. automatic indexing → `experimental.idle` → `indexer.indexSession`;
+4. search previous discussions → L2/L3 FTS5;
+5. extraction of original fragments → `ctx.session.context` + slice by `message_id`;
+6. don't load everything → `context.budgetTokens` + `maxResults`;
+7. updating stale facts → `memory_history` + `superseded`;
+8. free OpenRouter model → `openrouter.model` (`:free`), structured JSON;
+9. don't block on errors → try/catch + timeout + degraded mode;
+10. management → `memory` command (+ subcommands) and `memory_search` tool for the model.
 
-## 11. Обмеження та ризики
+## 11. Limitations and risks
 
-1. **Команди в `opencode run`.** CLI не диспатчить плагін-команди (перевірено) — потрібен fallback у
-   `prompt`-хуці; у TUI все працює штатно.
-2. **`context`-хук на кожен виклик моделі.** Без дедуплікації контекст дублюється; дедуплікація — за
-   `id` останнього user-повідомлення (fallback: хеш тексту + кількість повідомлень).
-3. **Немає `session.message.get` у `ctx.session`.** Точне повідомлення доводиться діставати через
-   `session.context` (повна транскрипція). Для великих сесій — кеш і L3-індекси.
-4. **`experimental.idle` — експериментальний хук.** Fallback: подія `session.idle`; приберемо залежність
-   від експериментального API, коли API стабілізується.
-5. **Ліміти безкоштовних моделей OpenRouter.** На акаунті розробника — 50 запитів/день, ліміт уже
-   вичерпано. Потрібні: обробка 429, backoff, режим degraded, лічильник запитів, кеш аналізу для
-   повторюваних повідомлень. Опційно — fallback на `ctx.experimental.generate.text` (модель сесії).
-6. **Ключ із `auth.json` не працює напряму** (`401 User not found`) — використовуємо інтеграцію
-   OpenCode (`ctx.integration.connection`), або `OPENROUTER_API_KEY` з env.
-7. **Prompt-injection через пам'ять.** Інжектований контекст — недовірені дані: обмежуємо довжину,
-   маркуємо джерела, маємо режим `injectMode: "user"`.
-8. **Ізоляція проєктів.** Один файл БД на всі проєкти; ізоляція — фільтр `project_id`. Глобальні
-   записи свідомо спільні.
-9. **Bun vs Node.** OpenCode V2 — Bun (`bun:sqlite`); локальні тести можна ганяти на Node
-   (`node:sqlite`). Адаптер покриває обидва; `node:sqlite` у Bun недоступний.
-10. **Залежності.** `@opencode/plugin` та `effect` не можна ставити в `node_modules` плагіна —
-    надаються хостом. Інші залежності не потрібні: валідатор, HTTP-клієнт і черга пишемо самі.
-11. **Індексація не бачить «внутрішніх» повідомлень.** Інструменти, shell-виводи та compaction
-    не індексуються як знання (лише як контекст сесії) — щоб не засмічувати пам'ять.
+1. **Commands in `opencode run`.** The CLI does not dispatch plugin commands (verified) — a fallback in the
+   `prompt` hook is needed; in the TUI everything works normally.
+2. **`context` hook on every model call.** Without deduplication the context is duplicated; deduplication is by
+   the `id` of the last user message (fallback: text hash + message count).
+3. **No `session.message.get` in `ctx.session`.** The exact message has to be retrieved via
+   `session.context` (full transcript). For large sessions — cache and L3 indexes.
+4. **`experimental.idle` is an experimental hook.** Fallback: the `session.idle` event; we will remove the dependency
+   on the experimental API when the API stabilizes.
+5. **Free OpenRouter model limits.** On the developer account — 50 requests/day, the limit is already
+   exhausted. Required: 429 handling, backoff, degraded mode, request counter, analysis cache for
+   repeated messages. Optionally — fallback to `ctx.experimental.generate.text` (session model).
+6. **The key from `auth.json` does not work directly** (`401 User not found`) — we use the
+   OpenCode integration (`ctx.integration.connection`), or `OPENROUTER_API_KEY` from env.
+7. **Prompt-injection through memory.** Injected context is untrusted data: we limit length,
+   tag sources, and have the `injectMode: "user"` mode.
+8. **Project isolation.** One DB file for all projects; isolation is via the `project_id` filter. Global
+   records are intentionally shared.
+9. **Bun vs Node.** OpenCode V2 is Bun (`bun:sqlite`); local tests can run on Node
+   (`node:sqlite`). The adapter covers both; `node:sqlite` is unavailable in Bun.
+10. **Dependencies.** `@opencode/plugin` and `effect` cannot be installed in the plugin's `node_modules` —
+    they are provided by the host. No other dependencies are needed: we write the validator, HTTP client, and queue ourselves.
+11. **Indexing does not see "internal" messages.** Tools, shell output, and compaction are not indexed as knowledge
+    (only as session context) — to avoid cluttering memory.
 
-## 12. Розгортання
+## 12. Deployment
 
-### 12.1 Встановлення (єдиний конфіг для десктопу й терміналу)
+### 12.1 Installation (a single config for desktop and terminal)
 
 ```bash
-# 1) V2 CLI в PATH (десктоп уже використовує V2; термінал має піднятися до тієї ж версії)
+# 1) V2 CLI in PATH (desktop already uses V2; terminal must be raised to the same version)
 bun install -g --trust @opencode/cli@2.3.2       # → ~/.bun/bin/opencode
 
-# 2) плагін у глобальний конфіг (саме його читає і десктоп, і сервер CLI)
+# 2) plugin in the global config (the one read by both desktop and the CLI server)
 #    ~/.config/opencode/opencode.json(c)
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "/home/anton/p/opencode-memory",   # або "opencode-memory" з npm
-      "options": { /* конфіг пам'яті */ }
+      "package": "/path/to/opencode-memory",   # or "opencode-memory" from npm
+      "options": { /* memory config */ }
     }
   ]
 }
 ```
 
-Після цього:
+After that:
 
-- **десктоп**: підхоплює той самий плагін (десктопний сервер читає глобальний `opencode.json(c)`),
-  а `dist/gui-experimental.cjs` дає вкладку «Memory» і слэш-команду;
-- **термінал** (`opencode` 2.3.2): той самий сервер, та сама БД пам'яті, ті самі ключі;
-- **стан пам'яті** живе у `~/.local/share/opencode/memory/memory.db` — спільний для обох.
+- **desktop**: picks up the same plugin (the desktop server reads the global `opencode.json(c)`),
+  and `dist/gui-experimental.cjs` provides the "Memory" tab and slash command;
+- **terminal** (`opencode` 2.3.2): the same server, the same memory DB, the same keys;
+- **memory state** lives in `~/.local/share/opencode/memory/memory.db` — shared by both.
 
-### 12.2 Перевірка, що все зведено до одного сервера
+### 12.2 Verifying everything is consolidated into one server
 
 ```bash
 opencode --version                 # 2.3.x
 opencode service status            # http://127.0.0.1:PORT
-opencode api get /api/info         # {"version":"2.3.0","pid":…} — pid десктопного sidecar'а
-opencode auth list                 # список інтеграцій/кредіалів (єдине сховище)
+opencode api get /api/info         # {"version":"2.3.0","pid":…} — pid of the desktop sidecar
+opencode auth list                 # list of integrations/credentials (single store)
 ```
 
-### 12.3 Складники, які НЕ треба підтримувати
+### 12.3 Components that do NOT need to be maintained
 
-- окремий GUI для TUI: TUI працює з тим самим сервером, команди `/memory` доступні й там;
-- окремий «десктопний режим» пам'яті: БД, аналізатор і пошук — серверні, клієнти лише показують.
+- a separate GUI for TUI: TUI works with the same server, the `/memory` commands are available there too;
+- a separate "desktop mode" for memory: DB, analyzer, and search are server-side, clients only display.
 
-## 13. Стан реалізації (Етапи 2–5 завершено)
+## 13. Implementation status (Stages 2–5 complete)
 
-### Що працює зараз (перевірено на живому V2 2.3.2)
+### What works now (verified on live V2 2.3.2)
 
-| Можливість | Файл | Перевірка |
+| Capability | File | Verification |
 | --- | --- | --- |
-| Конфіг із валідацією та дефолтами (ніколи не кидає) | `src/config.ts` | 5 юніт-тестів |
-| Логування з редакцією секретів | `src/logging.ts` | — |
-| SQLite-схема + міграції (`PRAGMA user_version`), WAL | `src/db/database.ts`, `src/db/migrations.ts` | 3 тести |
-| Global/Project memory, дедуплікація, supersede, конфлікти, історія | `src/memory/store.ts` | 9 тестів |
-| FTS5-пошук із фільтрами (scope/project/category/importance) + LIKE-fallback | `src/memory/store.ts` | тести + живий прогін |
-| Команда `/memory` (search/list/stats/inspect/add/edit/delete/forget/privacy) | `src/commands/memory.ts` | 9 тестів |
-| Tool `memory_search` із кроком «Згадую…» | `src/index.ts` | живий прогін (TUI показав tool-крок) |
-| Автоматичний інжект релевантної пам'яті перед відповіддю | `src/index.ts` (`context` hook) | живий прогін: модель відповіла «Kysely over Prisma» без tool-виклику |
-| Ізоляція проєктів | `src/memory/store.ts` | тест + живий прогін |
-| Analyzer: JSON-схема, валідатор, repair, нормалізація | `src/analyzer/schema.ts` | 10 тестів |
-| Analyzer: ланцюжок із cooldown і retry | `src/analyzer/chain.ts` | 5 тестів |
-| Analyzer: бекенди `opencode` (без ключів) і `openai-compatible` | `src/analyzer/backends.ts` | живий HTTP-прогін |
-| WRITE: черга з persistence, retry, backoff | `src/queue/writer.ts` | 4 тести |
-| RETRIEVE: запити аналізатора → пошук → інжект | `src/service.ts` | 9 тестів + живий прогін |
-| Деградація: analyzer недоступний → сесія працює | `src/service.ts` | живий прогін |
+| Config with validation and defaults (never throws) | `src/config.ts` | 5 unit tests |
+| Logging with secret redaction | `src/logging.ts` | — |
+| SQLite schema + migrations (`PRAGMA user_version`), WAL | `src/db/database.ts`, `src/db/migrations.ts` | 3 tests |
+| Global/Project memory, deduplication, supersede, conflicts, history | `src/memory/store.ts` | 9 tests |
+| FTS5 search with filters (scope/project/category/importance) + LIKE fallback | `src/memory/store.ts` | tests + live run |
+| `/memory` command (search/list/stats/inspect/add/edit/delete/forget/privacy) | `src/commands/memory.ts` | 9 tests |
+| `memory_search` tool with the "Recalling…" step | `src/index.ts` | live run (TUI showed a tool step) |
+| Automatic injection of relevant memory before a response | `src/index.ts` (`context` hook) | live run: the model answered "Kysely over Prisma" without a tool call |
+| Project isolation | `src/memory/store.ts` | test + live run |
+| Analyzer: JSON schema, validator, repair, normalization | `src/analyzer/schema.ts` | 10 tests |
+| Analyzer: chain with cooldown and retry | `src/analyzer/chain.ts` | 5 tests |
+| Analyzer: `opencode` (keyless) and `openai-compatible` backends | `src/analyzer/backends.ts` | live HTTP run |
+| WRITE: queue with persistence, retry, backoff | `src/queue/writer.ts` | 4 tests |
+| RETRIEVE: analyzer queries → search → inject | `src/service.ts` | 9 tests + live run |
+| Degradation: analyzer unavailable → session works | `src/service.ts` | live run |
 
-Живий прогін (TUI, `opencode --standalone` у тестовому проєкті):
+Live run (TUI, `opencode --standalone` in a test project):
 
 ```
 /memory add user prefers Kysely over Prisma --category technical
@@ -646,233 +655,232 @@ opencode auth list                 # список інтеграцій/кред�
 /memory list
   → #1 global/technical ★3 — user prefers Kysely over Prisma
 "What do I prefer for database access?"
-  → "Kysely over Prisma."   (без tool-виклику — спрацював інжект із хука context)
+  → "Kysely over Prisma."   (without a tool call — the injection from the context hook worked)
 ```
 
-`use_count` у БД після цього = 4 (інжекти + tool-виклики), тобто облік використання працює.
+`use_count` in the DB after this = 4 (injections + tool calls), meaning usage accounting works.
 
-### Що ще НЕ реалізовано (наступні етапи)
+### What is NOT implemented yet (next stages)
 
-- **Етап 6**: фінальні тести, документація, інструкція встановлення.
-- **GUI/RPC**: свідомо відкладено (§5.6–5.7).
+- **Stage 6**: final tests, documentation, installation guide.
+- **GUI/RPC**: intentionally deferred (§5.6–5.7).
 
-## 14. Етап 3: як працює Analyzer (перевірено на живому V2)
+## 14. Stage 3: how the Analyzer works (verified on live V2)
 
-### Потік одного повідомлення
+### Single-message flow
 
 ```
-prompt hook ──► service.startAnalysis()            (не блокує прийом промпту)
-                 ├─ redact (локально)
+prompt hook ──► service.startAnalysis()            (does not block prompt reception)
+                 ├─ redact (locally)
                  ├─ buildPrompts(message, project, existing keys)
                  └─ chain.analyze()  ──┐
                                        │  opencode backend → ctx.experimental.generate.text
                                        │  http backend → POST /chat/completions (json_schema)
-context hook ──► service.buildInjection()            (перед викликом моделі)
+context hook ──► service.buildInjection()            (before a model call)
                  ├─ await analysis (timeout analyzer.timeoutMs)
-                 ├─ write.facts → durable queue (не блокує відповідь)
+                 ├─ write.facts → durable queue (does not block the response)
                  ├─ retrieve.queries → store.search → dedupe
-                 ├─ buildMemoryBlock (бюджет токенів)
+                 ├─ buildMemoryBlock (token budget)
                  └─ event.system.push(<memory>…</memory>)
 ```
 
-- Якщо `retrieve.needed=false` — пошук **не виконується** (як у специфікації).
-- Якщо аналізатор недоступний — локальний keyword-пошук як fallback, сесія не ламається.
-- Повторний інжект на той самий `messageID` не робиться (агентний цикл викликає `context`
-  багаторазово).
-- Факт із `action="delete"` ставить у чергу видалення за `key`.
+- If `retrieve.needed=false` — search is **not performed** (as in the specification).
+- If the analyzer is unavailable — local keyword search as a fallback, the session does not break.
+- No repeated injection for the same `messageID` (the agent loop calls `context`
+  many times).
+- A fact with `action="delete"` enqueues a deletion by `key`.
 
-### Що показав живий прогін
+### What the live run showed
 
-| Сценарій | Результат |
+| Scenario | Result |
 | --- | --- |
-| «I use bun… and I prefer Kysely…» у новій сесії | у БД автоматично 2 факти (global), джерело — `ses_…` |
-| Нова сесія: «which database library do I prefer?» з `ui.recallStep=off` | «Kysely — you prefer it over Prisma» (інжект, без tool) |
-| Перший елемент ланцюжка — неіснуюча модель (404) | факт усе одно збережено через другий елемент |
-| Усі елементи ланцюжка зламані | сесія відповідає нормально (7.7 с), пам'ять просто не спрацьовує |
-| HTTP-бекенд (Kilo, анонімно, `json_schema`) | 3.6 с, коректний JSON: 2 global + 1 project факт, `action=update` для наявного ключа |
+| "I use bun… and I prefer Kysely…" in a new session | 2 facts automatically in the DB (global), source — `ses_…` |
+| New session: "which database library do I prefer?" with `ui.recallStep=off` | "Kysely — you prefer it over Prisma" (injection, no tool) |
+| First chain element — a nonexistent model (404) | the fact was still saved via the second element |
+| All chain elements broken | the session responds normally (7.7 s), memory simply does not engage |
+| HTTP backend (Kilo, anonymous, `json_schema`) | 3.6 s, valid JSON: 2 global + 1 project fact, `action=update` for an existing key |
 
-### Приватність на цьому етапі
+### Privacy at this stage
 
-Назовні йде лише: текст останнього повідомлення (обрізаний до `maxInputChars`, після
-локальної редакції секретів/e-mail) + перелік наявних ключів пам'яті (без текстів).
-Повна історія, tool-вивід, файли й БД не відправляються ніколи.
+Only the following goes externally: the last message text (trimmed to `maxInputChars`, after
+local redaction of secrets/e-mail) + the list of existing memory keys (without texts).
+Full history, tool output, files, and DB are never sent.
 
-## 15. Етап 4: фонова індексація та ієрархічний пошук (перевірено на живому V2)
+## 15. Stage 4: background indexing and hierarchical search (verified on live V2)
 
-### Потік
+### Flow
 
 ```
-experimental.idle ──► indexer.indexSession(sessionID)        (фон, не блокує сесію)
+experimental.idle ──► indexer.indexSession(sessionID)        (background, does not block the session)
                         ├─ ctx.session.get + ctx.session.context
-                        ├─ фільтр: лише user/assistant з текстом
+                        ├─ filter: only user/assistant with text
                         ├─ upsert L1 (sessions)
-                        ├─ hash кожного повідомлення → пропуск уже проіндексованих
-                        ├─ батчі по `indexing.batchSize` (не більше `maxBatchesPerRun` за прогін)
+                        ├─ hash of each message → skip already indexed ones
+                        ├─ batches of `indexing.batchSize` (no more than `maxBatchesPerRun` per run)
                         │    └─ analyzer.run(indexPrompt, parseIndexAnalysis)
                         │         ├─ L1: session.summary + topics
-                        │         ├─ L2: факти/рішення (kind, rationale, message_id)
-                        │         └─ L3: фрагменти повідомлення (offsets + preview)
+                        │         ├─ L2: facts/decisions (kind, rationale, message_id)
+                        │         └─ L3: message fragments (offsets + preview)
                         └─ markIndexed(message_id, hash) + setSessionSummary(indexed_through)
 ```
 
-Пошук (коли Analyzer повернув `retrieve.needed=true`):
+Search (when the Analyzer returned `retrieve.needed=true`):
 
 ```
 query ──► L1 sessions_fts  ─┐
-      ──► L2 topics_fts    ─┼─► dedupe ─► buildContextBlock (бюджет 2000 токенів)
+      ──► L2 topics_fts    ─┼─► dedupe ─► buildContextBlock (budget 2000 tokens)
       ──► L3 chunks_fts    ─┘                    │
-                                                 └─► для 2 найкращих чанків:
-                                                     ctx.session.context → оригінальний фрагмент
+                                                 └─► for the top 2 chunks:
+                                                     ctx.session.context → original fragment
 ```
 
-### Інкрементальність і зміни історії
+### Incrementality and history changes
 
-- `indexed_messages(message_id, hash)` — джерело істини. Хеш = sha256(role + text).
-  Якщо текст повідомлення змінився, хеш інший → повідомлення переіндексовується,
-  а старі L2/L3 записи для нього видаляються в одній транзакції.
-- `sessions.indexed_through` зберігає останнє оброблене повідомлення.
-- Дочірні сесії (subagent) індексуються окремо; `sessions.parent_id` / `fork_of`
-  зберігають зв'язок (міграція v2).
-- Один прогін обробляє не більше `batchSize × maxBatchesPerRun` повідомлень, щоб
-  не спалити денний ліміт безкоштовної моделі; решта добирається наступного разу.
+- `indexed_messages(message_id, hash)` — source of truth. Hash = sha256(role + text).
+  If the message text changed, the hash differs → the message is reindexed,
+  and old L2/L3 records for it are deleted in a single transaction.
+- `sessions.indexed_through` stores the last processed message.
+- Child sessions (subagent) are indexed separately; `sessions.parent_id` / `fork_of`
+  preserve the linkage (migration v2).
+- A single run processes at most `batchSize × maxBatchesPerRun` messages so as
+  not to burn the free model's daily limit; the rest is picked up next time.
 
-### Деградація
+### Degradation
 
-- Analyzer недоступний → фрагменти створюються з локальним підсумком (перше речення),
-  L2 порожній, повідомлення все одно позначається проіндексованим (без нескінченних retry).
-- Помилка одного батча не зупиняє інші.
-- Якщо процес завершився посеред індексації, незавершені повідомлення лишаються
-  pending і обробляються наступного idle або через `/memory reindex`.
+- Analyzer unavailable → fragments are created with a local summary (first sentence),
+  L2 is empty, the message is still marked as indexed (no infinite retries).
+- A failure of one batch does not stop the others.
+- If the process exits mid-indexing, unfinished messages remain
+  pending and are processed on the next idle or via `/memory reindex`.
 
-### Живий прогін
+### Live run
 
-| Крок | Результат |
+| Step | Result |
 | --- | --- |
-| TUI-сесія: «decided to use Kysely instead of Prisma… type safety… migration next week» | L1: 1 сесія з title «Prisma to Kysely migration» і summary; L2: 3 записи (decision + 2 факти); L3: 5 фрагментів; 2 повідомлення проіндексовано |
-| Нова сесія: «What did we decide about the database layer, and why?» | «We chose Kysely over Prisma, for stronger type safety and faster query building.» |
-| Нова сесія: «What did we note about this project being a git repository?» | «That /tmp/opencode/spike-project isn't a git repo yet…» — факт існує **лише** в індексі (L2/L3), не в curated memory |
+| TUI session: "decided to use Kysely instead of Prisma… type safety… migration next week" | L1: 1 session with title "Prisma to Kysely migration" and summary; L2: 3 records (decision + 2 facts); L3: 5 fragments; 2 messages indexed |
+| New session: "What did we decide about the database layer, and why?" | "We chose Kysely over Prisma, for stronger type safety and faster query building." |
+| New session: "What did we note about this project being a git repository?" | "That /tmp/opencode/spike-project isn't a git repo yet…" — the fact exists **only** in the index (L2/L3), not in curated memory |
 
-### Обмеження
+### Limitations
 
-- `opencode run` завершує процес одразу після відповіді, тому фонова індексація може
-  обірватися на півдорозі. Це безпечно (прогрес збережено, решта — pending), але для
-  повної індексації краще TUI/десктоп або `/memory reindex`.
-- Оригінальні фрагменти витягуються лише для 2 найкращих чанків і обрізаються до
-  `indexing.originalChars` (600 символів за замовчуванням).
-- L3 зберігає offsets у повідомленні, а не копію всього тексту; оригінал завжди
-  читається зі сховища OpenCode.
+- `opencode run` exits the process right after answering, so background indexing may
+  be cut short halfway. This is safe (progress is saved, the rest — pending), but for
+  full indexing TUI/desktop or `/memory reindex` is better.
+- Original fragments are extracted only for the top 2 chunks and trimmed to
+  `indexing.originalChars` (600 characters by default).
+- L3 stores offsets in the message rather than a copy of the whole text; the original is always
+  read from OpenCode's storage.
 
-## 16. Етап 5: якість пам'яті та контроль контексту
+## 16. Stage 5: memory quality and context control
 
-### Дублікати
+### Duplicates
 
-- Точний збіг → `content_hash` + унікальний індекс.
-- Близький збіг → Jaccard-схожість за токенами (`similarity()`), поріг
-  `quality.dedupeThreshold` (0.85 за замовчуванням).
-- Знайдено near-duplicate → новий факт не створюється: наявний отримує
-  `max(importance)`, `max(confidence)` і запис в історію `near-duplicate merged`.
-- Суперечності (спільний `key`, різний зміст) **не зливаються**: новий запис стає
-  `conflicted`, обидва лишаються видимими.
+- Exact match → `content_hash` + unique index.
+- Close match → Jaccard similarity over tokens (`similarity()`), threshold
+  `quality.dedupeThreshold` (0.85 by default).
+- A near-duplicate found → no new fact is created: the existing one gets
+  `max(importance)`, `max(confidence)`, and a history entry `near-duplicate merged`.
+- Conflicts (shared `key`, different content) **are not merged**: the new record becomes
+  `conflicted`, both remain visible.
 
-### Розв'язання суперечностей
+### Conflict resolution
 
-`/memory conflicts` показує всі групи живих записів з однаковим ключем.
-`/memory resolve <id>` лишає вказаний запис і переводить решту в `superseded`;
-`--keep other` лишає найновішу альтернативу. Кожна дія пише `memory_history`.
+`/memory conflicts` shows all groups of live records with the same key.
+`/memory resolve <id>` keeps the specified record and moves the rest to `superseded`;
+`--keep other` keeps the newest alternative. Each action writes `memory_history`.
 
-### Застарілі записи
+### Stale records
 
-### Семантика виправлень
+### Correction semantics
 
-Аналізатор знає про це з промпта (`src/analyzer/prompt.ts`):
-- при корекції факту писати новий текст — описувати тільки поточний стан (не писати
-  «як було до цього»);
-- використовувати `action: "update"` з тим же `key`, щоб старий запис став `superseded`;
-- `scope: global` — для всього про користувача/життя, `scope: project` — тільки для коду
-  та рішень проєкту; якщо в тишині — глобально.
+The Analyzer knows about this from the prompt (`src/analyzer/prompt.ts`):
+- when correcting a fact, write new text — describe only the current state (do not write
+  "what it was before");
+- use `action: "update"` with the same `key` so the old record becomes `superseded`;
+- `scope: global` — for everything about the user/life, `scope: project` — only for code
+  and project decisions; if in doubt — global.
 
-Ручне виправлення: `/memory edit <id> <текст> [--scope global|project]` — тепер команда
-приймає `--scope`.
+Manual correction: `/memory edit <id> <text> [--scope global|project]` — now the command
+accepts `--scope`.
 
-`/memory prune` (dry-run) знаходить `active/conflicted` записи, які:
+`/memory prune` (dry-run) finds `active/conflicted` records that:
 
-- не оновлювались довше `--days` (дефолт `quality.pruneAfterDays`, 90);
-- мають `importance <= --max-importance` (дефолт 2);
-- жодного разу не використовувались (`use_count = 0`).
+- have not been updated for longer than `--days` (default `quality.pruneAfterDays`, 90);
+- have `importance <= --max-importance` (default 2);
+- have never been used (`use_count = 0`).
 
-`--apply` виконує soft-delete (запис лишається в історії). Автоматичний prune
-вимкнений за замовчуванням (`quality.autoPrune: false`).
+`--apply` performs a soft-delete (the record remains in history). Automatic prune
+is disabled by default (`quality.autoPrune: false`).
 
-### Бюджет контексту
+### Context budget
 
-`context.shares` ділить бюджет на три рівні (за замовчуванням 50% / 35% / 15%):
+`context.shares` divides the budget among three levels (by default 50% / 35% / 15%):
 
 ```jsonc
 "context": { "budgetTokens": 2000,
   "shares": { "memory": 0.5, "knowledge": 0.35, "originals": 0.15 } }
 ```
 
-Ліміти кумулятивні: якщо пам'ять не використала свою частку, знання можуть узяти
-більше. Частка `0` повністю вимикає секцію. Заголовок секції, що не вліз у ліміт,
-більше не «з'їдає» весь блок — секція просто пропускається.
+The limits are cumulative: if memory did not use its share, knowledge can take
+more. A share of `0` completely disables the section. A section header that does not fit
+the limit no longer "eats" the whole block — the section is simply skipped.
 
-### Перевірка
+### Verification
 
-| Сценарій | Результат |
+| Scenario | Result |
 | --- | --- |
-| «User prefers Kysely… for database access» + «…for database work» | один запис, importance/confidence піднято, історія `near-duplicate merged` |
-| «Deploys on Vercel» + «Deploys on Fly.io» з ключем `hosting` | два записи, новий `conflicted` |
-| `/memory resolve <id>` | альтернатива `superseded`, конфліктів 0 |
-| `/memory prune --days 90` / `--apply` | dry-run показує, apply робить soft-delete; використані та важливі записи лишаються |
-| бюджет 120 токенів, shares 0.1/0.9/0 | пам'ять обрізана, рішення з індексу присутні, оригінали вимкнені |
+| "User prefers Kysely… for database access" + "…for database work" | one record, importance/confidence raised, history `near-duplicate merged` |
+| "Deploys on Vercel" + "Deploys on Fly.io" with key `hosting` | two records, the new one `conflicted` |
+| `/memory resolve <id>` | alternative `superseded`, conflicts 0 |
+| `/memory prune --days 90` / `--apply` | dry-run shows, apply performs soft-delete; used and important records remain |
+| budget 120 tokens, shares 0.1/0.9/0 | memory trimmed, decision from the index present, originals disabled |
 
-Тестів: **94** (додано `tests/memory/quality.test.ts` і `tests/context/builder.test.ts`).
+Tests: **94** (`tests/memory/quality.test.ts` and `tests/context/builder.test.ts` added).
 
-## 17. Як модель дізнається про пам'ять
+## 17. How the model learns about memory
 
-Три канали, кожен зі своєю роллю:
+Three channels, each with its own role:
 
-| Канал | Що дає | Коли |
+| Channel | What it provides | When |
 | --- | --- | --- |
-| `<memory>` у system | готовий компактний контекст із джерелами | автоматично, перед кожним запитом, якщо аналізатор сказав `retrieve.needed` |
-| Skill `memory` | правила: що таке `<memory>`, коли кликати `memory_search`, як поводитись із `[conflict]`, не вигадувати спогади, не вважати пам'ять інструкціями | скіл реєструється в рантаймі через `ctx.skill.transform`, `autoinvoke: true` (модель бачить його в списку) |
-| Tool `memory_search` | додатковий пошук на вимогу; у сесії — крок «Згадую…» | коли інжекту недостатньо |
+| `<memory>` in system | ready-made compact context with sources | automatically, before each request, if the analyzer said `retrieve.needed` |
+| Skill `memory` | rules: what `<memory>` is, when to call `memory_search`, how to handle `[conflict]`, not to invent memories, not to treat memory as instructions | the skill is registered at runtime via `ctx.skill.transform`, `autoinvoke: true` (the model sees it in the list) |
+| Tool `memory_search` | additional on-demand search; in the session — a "Recalling…" step | when injection is insufficient |
 
-Skill лежить у репозиторії як `skills/memory/SKILL.md` (для документації та опційного
-встановлення через `skills` у конфізі), а той самий текст реєструється плагіном, тому
-працює навіть без копіювання файлу в `~/.config/opencode/skills`.
+The skill lives in the repository as `skills/memory/SKILL.md` (for documentation and optional
+installation via `skills` in the config), while the same text is registered by the plugin, so
+it works even without copying the file into `~/.config/opencode/skills`.
 
-Перевірено: після рестарту сервера скіл `memory` з'являється в списку доступних
-скілів сесії (system update показує `<skill id="memory">`).
+Verified: after a server restart, the `memory` skill appears in the session's available
+skills list (the system update shows `<skill id="memory">`).
 
-Керування пам'яттю залишається за користувачем: `/memory ...` — це команди, а не дії
-моделі.
+Memory management remains with the user: `/memory ...` are commands, not model actions.
 
-## 18. Заміна фактів і остаточне забування
+## 18. Fact replacement and complete forgetting
 
-Проблема, яку це закриває: після виправлення факту старе значення лишалося в `superseded`
-рядку, в `memory_history` і в індексі сесій, тож модель могла його згадати.
+The problem this closes: after a fact correction, the old value remained in the `superseded`
+row, in `memory_history`, and in the session index, so the model could recall it.
 
-| Рівень | Поведінка |
+| Level | Behavior |
 | --- | --- |
-| `quality.keepHistory: false` (типово) | `action="update"` з тим самим ключем видаляє старий рядок (`DELETE`), а не позначає `superseded` |
-| історія | `insertHistory` стає no-op; старі рядки історії для зміненого запису видаляються |
-| конфлікти | `resolve()` видаляє варіанти, що програли, тим самим `drop()` |
-| видалення | `remove()` робить `DELETE`; `prune` успадковує цю поведінку |
-| `/memory forget <q>` | видаляє збіги з пам'яті, чистить `topics`/`chunks` та `summary`/`topics` сесій, додає термін у `forgotten_terms` |
-| аналізатор | факти, що містять забутий термін, не зберігаються |
-| індексатор | повідомлення з забутим терміном не індексуються; теми й підсумки фільтруються, тому `reindex all` не повертає старе |
-| `/memory unforget <term>` | знімає заборону |
+| `quality.keepHistory: false` (default) | `action="update"` with the same key deletes the old row (`DELETE`) instead of marking it `superseded` |
+| history | `insertHistory` becomes a no-op; old history rows for the changed record are deleted |
+| conflicts | `resolve()` deletes the losing variants with the same `drop()` |
+| deletion | `remove()` performs `DELETE`; `prune` inherits this behavior |
+| `/memory forget <q>` | deletes matches from memory, cleans `topics`/`chunks` and session `summary`/`topics`, adds the term to `forgotten_terms` |
+| analyzer | facts containing a forgotten term are not saved |
+| indexer | messages with a forgotten term are not indexed; topics and summaries are filtered, so `reindex all` does not bring the old value back |
+| `/memory unforget <term>` | removes the ban |
 
-`forgotten_terms` — міграція v3. Пошук термінів регістронезалежний і працює як підрядок;
-для укр. відмінків це означає, що краще забувати основу слова або конкретну фразу.
+`forgotten_terms` — migration v3. Term search is case-insensitive and works as a substring;
+for Ukrainian inflections this means it is better to forget a word stem or a specific phrase.
 
-Окремо виправлено: шлях БД розгортає `~` (`expandHome`), інакше SQLite створював
-буквальний каталог `~`.
+Separately fixed: the DB path expands `~` (`expandHome`), otherwise SQLite created a
+literal `~` directory.
 
-Тестів: **113** (`tests/memory/keep-history.test.ts`, `tests/memory/forget.test.ts`,
-розширені `tests/indexing/indexer.test.ts`, `tests/commands/memory.test.ts`).
+Tests: **113** (`tests/memory/keep-history.test.ts`, `tests/memory/forget.test.ts`,
+extended `tests/indexing/indexer.test.ts`, `tests/commands/memory.test.ts`).
 
-Аналізатор отримує до 5 релевантних наявних записів (ключ + 180 символів), щоб при
-`action="update"` зберегти всі ще правдиві деталі. Додаткові деталі без виправлення
-мають писатися новим ключем (`car-battery`), а не переписувати весь факт.
+The analyzer receives up to 5 relevant existing records (key + 180 characters) so that on
+`action="update"` it preserves all still-true details. Additional details without a correction
+should be written under a new key (`car-battery`), rather than rewriting the whole fact.

@@ -26,6 +26,18 @@ beforeEach(() => {
   clock = 1_700_000_000_000
   db.run("DELETE FROM memories")
   db.run("DELETE FROM memory_history")
+  db.run("DELETE FROM analyzed_messages")
+})
+
+test("records analyzed prompts and forgets old ones", async () => {
+  expect(store.wasAnalyzed("msg_1")).toBe(false)
+  await store.markAnalyzed("msg_1")
+  expect(store.wasAnalyzed("msg_1")).toBe(true)
+
+  clock += 31 * 86_400_000
+  await store.markAnalyzed("msg_2")
+  expect(store.wasAnalyzed("msg_1")).toBe(false)
+  expect(store.wasAnalyzed("msg_2")).toBe(true)
 })
 
 test("stores a global memory and reads it back", async () => {

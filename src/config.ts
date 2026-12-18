@@ -81,10 +81,18 @@ export interface MemoryConfig {
   }
   readonly ui: {
     readonly recallStep: "off" | "tool" | "synthetic"
+    readonly language: "uk" | "en"
   }
   readonly logging: {
     readonly level: LogLevel
+    /** Log file path or directory. Without it the logger only writes to the console. */
     readonly file?: string
+    /** Write one file per local day and clean up old files. */
+    readonly daily: boolean
+    /** How many daily files to keep. 0 keeps them forever. */
+    readonly keepDays: number
+    /** Stop appending to a file after this many bytes. 0 disables the cap. */
+    readonly maxFileBytes: number
   }
 }
 
@@ -168,8 +176,13 @@ export const DEFAULT_CONFIG: MemoryConfig = {
     autoPrune: false,
   },
   privacy: { redact: true, excludedSessions: [], excludedCategories: [] },
-  ui: { recallStep: "tool" },
-  logging: { level: "info" },
+  ui: { recallStep: "tool", language: "uk" },
+  logging: {
+    level: "info",
+    daily: true,
+    keepDays: 14,
+    maxFileBytes: 5 * 1024 * 1024,
+  },
 }
 
 type Warn = (message: string) => void
@@ -439,12 +452,16 @@ export function loadConfig(options: Record<string, unknown>, warn: Warn = () => 
     },
     ui: {
       recallStep: ui.recallStep === "off" || ui.recallStep === "synthetic" ? ui.recallStep : "tool",
+      language: ui.language === "en" ? "en" : "uk",
     },
     logging: {
       level: typeof level === "string" && (validLevels as readonly string[]).includes(level) ? (level as LogLevel) : "info",
       ...(readOptionalString(logging.file, "logging.file", warn)
         ? { file: readOptionalString(logging.file, "logging.file", warn) as string }
         : {}),
+      daily: readBoolean(logging.daily, DEFAULT_CONFIG.logging.daily, "logging.daily", warn),
+      keepDays: readNumber(logging.keepDays, DEFAULT_CONFIG.logging.keepDays, "logging.keepDays", warn, 0),
+      maxFileBytes: readNumber(logging.maxFileBytes, DEFAULT_CONFIG.logging.maxFileBytes, "logging.maxFileBytes", warn, 0),
     },
   }
 }

@@ -1,6 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { appendFileSync, mkdirSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 import { createBackend } from "./analyzer/backends"
 import { AnalyzerChain, type ChainEntry } from "./analyzer/chain"
 import { runMemoryCommand } from "./commands/memory"
@@ -9,11 +8,20 @@ import { buildMemoryBlock } from "./context/builder"
 import { expandHome, openMemoryDatabase, type MemoryDatabase } from "./db/database"
 import { Indexer } from "./indexing/indexer"
 import { KnowledgeStore } from "./indexing/knowledge"
-import { createLogger } from "./logging"
+import { createFileWriter, createLogger } from "./logging"
 import { MemoryStore } from "./memory/store"
-import { messageText, toIndexableMessages } from "./messages"
+import { lastAssistantTurn, messageText, syntheticPromptReason, toIndexableMessages } from "./messages"
 import { WriteQueue } from "./queue/writer"
+import { MemoryRpc, buildMemoryOverview, listMemories, type MemoriesRpcInput } from "./rpc"
 import { MemoryService } from "./service"
+import {
+  applySettingsPatch,
+  clearSettingsOverrides,
+  mergeOptions,
+  parseSettingsPatch,
+  readSettingsOverrides,
+  writeSettingsOverrides,
+} from "./settings"
 import { buildMemorySkill } from "./skill"
 
 interface ToolInput {
@@ -26,23 +34,22 @@ export default Plugin.define({
   id: "opencode-memory",
   async setup(ctx) {
     const bootLog = createLogger({ level: "warn" })
-    const config = loadConfig(ctx.options as Record<string, unknown>, (message) => bootLog.warn(message))
-    const logFile = config.logging.file
+    const baseConfig = loadConfig(ctx.options as Record<string, unknown>, (message) => bootLog.warn(message))
+    const logFile = baseConfig.logging.file ? expandHome(baseConfig.logging.file) : undefined
     const log = createLogger({
-      level: config.logging.level,
+      level: baseConfig.logging.level,
       ...(logFile
         ? {
-            write: (level: string, line: string) => {
-              try {
-                mkdirSync(dirname(logFile), { recursive: true })
-                appendFileSync(logFile, `${new Date().toISOString()} ${level} ${line}\n`)
-              } catch {
-                // Logging must never break the plugin.
-              }
-            },
+            write: createFileWriter({
+              file: logFile,
+              daily: baseConfig.logging.daily,
+              keepDays: baseConfig.logging.keepDays,
+              maxFileBytes: baseConfig.logging.maxFileBytes,
+            }),
           }
         : {}),
     })
+    let config = baseConfig
     const projectId = ctx.location.project.id
 
     if (!config.enabled) {
@@ -60,6 +67,13 @@ export default Plugin.define({
 
     try {
       database = await openMemoryDatabase(config.database.path, log)
+      const overrides = readSettingsOverrides(database)
+      if (Object.keys(overrides).length > 0) {
+        config = loadConfig(
+          mergeOptions(ctx.options as Record<string, unknown>, overrides),
+          (message) => log.warn(message),
+        )
+      }
       store = new MemoryStore(database, log, undefined, {
         dedupeThreshold: config.quality.dedupeThreshold,
         keepHistory: config.quality.keepHistory,
@@ -138,26 +152,105 @@ export default Plugin.define({
       log.error("failed to initialise memory", { error: setupError })
     }
 
-    if (!store || !service || !queue || !knowledge || !indexer) {
-      await ctx.command.transform((editor) => {
-        editor.add({
-          name: "memory",
-          description: "Long-term memory (unavailable: database error)",
-          execute: async ({ sessionID }) => {
-            await ctx.session.synthetic({
-              sessionID,
-              text: `Memory is unavailable: ${setupError ?? "unknown error"}`,
-            })
-          },
+    if (!database || !store || !service || !queue || !knowledge || !indexer) {
+      if (process.env.OPENCODE_CLIENT !== "desktop") {
+        await ctx.command.transform((editor) => {
+          editor.add({
+            name: "memory",
+            description: "Long-term memory (unavailable: database error)",
+            execute: async ({ sessionID }) => {
+              await ctx.session.synthetic({
+                sessionID,
+                text: `Memory is unavailable: ${setupError ?? "unknown error"}`,
+                metadata: { source: "memory-command" },
+              })
+            },
+          })
         })
-      })
+      }
       return
     }
 
+    const activeDatabase = database
     const activeStore = store
     const activeService = service
     const activeKnowledge = knowledge
     const activeIndexer = indexer
+
+    try {
+      await ctx.rpc.register(MemoryRpc, {
+        overview: async () =>
+          buildMemoryOverview({
+            database: activeDatabase,
+            store: activeStore,
+            knowledge: activeKnowledge,
+            service: activeService,
+            config,
+            projectId,
+            directory: ctx.location.directory,
+            databasePath: expandHome(config.database.path),
+          }),
+        memories: async (input) => listMemories(activeStore, projectId, input as MemoriesRpcInput),
+        updateSettings: async (input) => {
+          const raw = input && typeof input === "object" ? (input as { patch?: unknown }).patch : undefined
+          const parsed = parseSettingsPatch(raw)
+          if (!parsed.ok) return { ok: false, error: parsed.error }
+          try {
+            const overrides = readSettingsOverrides(activeDatabase)
+            const nextOverrides = mergeOptions(overrides, parsed.patch as unknown as Record<string, unknown>)
+            await writeSettingsOverrides(activeDatabase, nextOverrides)
+            applySettingsPatch(config, parsed.patch)
+            activeStore.setOptions({
+              keepHistory: config.quality.keepHistory,
+              dedupeThreshold: config.quality.dedupeThreshold,
+            })
+            return { ok: true }
+          } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) }
+          }
+        },
+        resetSettings: async () => {
+          try {
+            await clearSettingsOverrides(activeDatabase)
+            applySettingsPatch(config, {
+              ui: { language: baseConfig.ui.language },
+              scopes: {
+                global: baseConfig.scopes.global,
+                project: baseConfig.scopes.project,
+              },
+              context: {
+                budgetTokens: baseConfig.context.budgetTokens,
+                maxResults: baseConfig.context.maxResults,
+              },
+              indexing: {
+                enabled: baseConfig.indexing.enabled,
+                fetchOriginals: baseConfig.indexing.fetchOriginals,
+                batchSize: baseConfig.indexing.batchSize,
+                maxBatchesPerRun: baseConfig.indexing.maxBatchesPerRun,
+              },
+              quality: {
+                autoSave: baseConfig.quality.autoSave,
+                minImportance: baseConfig.quality.minImportance,
+                keepHistory: baseConfig.quality.keepHistory,
+                autoPrune: baseConfig.quality.autoPrune,
+                pruneAfterDays: baseConfig.quality.pruneAfterDays,
+                pruneMaxImportance: baseConfig.quality.pruneMaxImportance,
+              },
+              privacy: { redact: baseConfig.privacy.redact },
+            })
+            activeStore.setOptions({
+              keepHistory: config.quality.keepHistory,
+              dedupeThreshold: config.quality.dedupeThreshold,
+            })
+            return { ok: true }
+          } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) }
+          }
+        },
+      })
+    } catch (error) {
+      log.warn("failed to register memory RPC", { error: error instanceof Error ? error.message : String(error) })
+    }
 
     const reindex = async (target: string | "all"): Promise<string> => {
       if (target !== "all") {
@@ -181,25 +274,30 @@ export default Plugin.define({
       return `Reindexed ${sessions} sessions (${messages} messages).`
     }
 
-    await ctx.command.transform((editor) => {
-      editor.add({
-        name: "memory",
-        description: "Long-term memory: search, list, stats, inspect, delete",
-        execute: async ({ sessionID, prompt }) => {
-          const text = await runMemoryCommand(prompt.text, {
-            store: activeStore,
-            config,
-            projectId,
-            databasePath: expandHome(config.database.path),
-            diagnostics: () => activeService.diagnostics(),
-            knowledge: activeKnowledge,
-            sessionId: sessionID,
-            reindex,
-          })
-          await ctx.session.synthetic({ sessionID, text })
-        },
+    // In OpenCode Desktop the GUI plugin registers `/memory` and opens the overview modal.
+    // Registering the server slash command there too would list a duplicate entry first and
+    // shadow the modal; keep the text command for CLI/TUI only.
+    if (process.env.OPENCODE_CLIENT !== "desktop") {
+      await ctx.command.transform((editor) => {
+        editor.add({
+          name: "memory",
+          description: "Long-term memory: search, list, stats, inspect, delete",
+          execute: async ({ sessionID, prompt }) => {
+            const text = await runMemoryCommand(prompt.text, {
+              store: activeStore,
+              config,
+              projectId,
+              databasePath: expandHome(config.database.path),
+              diagnostics: () => activeService.diagnostics(),
+              knowledge: activeKnowledge,
+              sessionId: sessionID,
+              reindex,
+            })
+            await ctx.session.synthetic({ sessionID, text, metadata: { source: "memory-command" } })
+          },
+        })
       })
-    })
+    }
 
     if (config.ui.recallStep === "tool") {
       await ctx.tool.transform((editor) => {
@@ -226,7 +324,7 @@ export default Plugin.define({
             if (typeof query !== "string" || query.trim() === "") {
               return { content: "Provide a non-empty query." }
             }
-            await context.progress({ status: "Згадую…", query })
+            await context.progress({ status: "Recalling…", query })
             const hits = activeStore.search(query, {
               scope: scope ?? "both",
               projectId,
@@ -262,9 +360,33 @@ export default Plugin.define({
       log.warn("failed to register the memory skill", { error: error instanceof Error ? error.message : String(error) })
     }
 
+    const analyzeAssistantReply = async (sessionID: string): Promise<void> => {
+      if (config.privacy.excludedSessions.includes(sessionID)) return
+      try {
+        const info = await ctx.session.get({ sessionID })
+        if (info.parentID) return
+      } catch {
+        // Session metadata is best-effort; the message lookup below still guards.
+      }
+      const messages = await ctx.session.context({ sessionID })
+      const turn = lastAssistantTurn(messages as readonly unknown[])
+      if (!turn) return
+      await activeService.analyzeAssistantReply({
+        sessionID,
+        assistantMessageID: turn.answer.id,
+        question: turn.question.text,
+        answer: turn.answer.text,
+      })
+    }
+
     await ctx.session.hook("prompt", (event) => {
       try {
         if (config.privacy.excludedSessions.includes(event.sessionID)) return
+        const reason = syntheticPromptReason({ metadata: event.metadata, text: event.prompt.text })
+        if (reason) {
+          log.debug("skipping synthetic prompt", { sessionID: event.sessionID, messageID: event.messageID, reason })
+          return
+        }
         activeService.startAnalysis(event.sessionID, event.messageID, event.prompt.text)
       } catch (error) {
         log.warn("failed to start memory analysis", { error: error instanceof Error ? error.message : String(error) })
@@ -284,6 +406,9 @@ export default Plugin.define({
     })
 
     await ctx.session.hook("experimental.idle", (event) => {
+      void analyzeAssistantReply(event.sessionID).catch((error) => {
+        log.warn("assistant memory analysis failed", { error: error instanceof Error ? error.message : String(error) })
+      })
       if (!config.indexing.enabled) return
       void activeIndexer.indexSession(event.sessionID).catch((error) => {
         log.warn("background indexing failed", { error: error instanceof Error ? error.message : String(error) })

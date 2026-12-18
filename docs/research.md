@@ -1,33 +1,33 @@
-# OpenCode V2 — дослідження Plugin API (Етап 1)
+# OpenCode V2 — Plugin API research (Stage 1)
 
-Дата: 2026-11-18. Джерела: офіційна документація V2 (`opencode.ai/docs`), типи пакетів
+Date: 2026-11-18. Sources: official V2 documentation (`opencode.ai/docs`), package types
 `@opencode/plugin@2.3.2` / `@opencode/sdk@2.3.2` / `@opencode/schema@2.3.2` / `@opencode/client@2.3.2`,
-OpenAPI (`opencode.ai/docs/openapi.json`) та **емпірична перевірка** на реальному V2-сервері
+OpenAPI (`opencode.ai/docs/openapi.json`) and **empirical verification** on a real V2 server
 (`@opencode/cli@2.3.2`).
 
-Кожен пункт має позначку:
+Each item has a marker:
 
-- **[D]** — задокументовано (docs / типи);
-- **[V]** — перевірено вживу на V2 (спайк-плагін, див. `spike/README.md`).
+- **[D]** — documented (docs / types);
+- **[V]** — verified live on V2 (spike plugin, see `spike/README.md`).
 
 ---
 
-## 1. Яке саме V2
+## 1. Which V2 exactly
 
-| Питання | Відповідь | Джерело |
+| Question | Answer | Source |
 | --- | --- | --- |
-| Пакет серверної частини плагіна | `@opencode/plugin` (V2, latest `2.3.2`) | [D] npm |
-| V1-плагіни | `@opencode-ai/plugin` (`1.3.17`) — інша API (`server()` + хуки V1) | [D] npm |
-| CLI для V2 | `@opencode/cli@2.3.2` (`opencode v2.3.2`), встановлення: `npm i -g @opencode/cli` | [D] docs/intro |
-| Встановлений у машині розробника `opencode` | `1.19.5` — це лінія **V1**, `@opencode-ai/plugin@1.3.17` | [V] `opencode --version` |
-| Формат плагіна | `export default Plugin.define({ id, setup(ctx) })`, `setup` може повернути cleanup-функцію | [D][V] |
+| Plugin server-part package | `@opencode/plugin` (V2, latest `2.3.2`) | [D] npm |
+| V1 plugins | `@opencode-ai/plugin` (`1.3.17`) — a different API (`server()` + V1 hooks) | [D] npm |
+| CLI for V2 | `@opencode/cli@2.3.2` (`opencode v2.3.2`), install: `npm i -g @opencode/cli` | [D] docs/intro |
+| `opencode` installed on the developer's machine | `1.19.5` — this is the **V1** line, `@opencode-ai/plugin@1.3.17` | [V] `opencode --version` |
+| Plugin format | `export default Plugin.define({ id, setup(ctx) })`, `setup` may return a cleanup function | [D][V] |
 
-Висновок: ціль — **V2** (`@opencode/plugin` 2.x). Плагін не сумісний із встановленим V1-бінарником
-(`1.19.5`) без окремої V2-інсталяції; у репозиторії V2-CLI встановлено як dev-залежність.
+Conclusion: the target is **V2** (`@opencode/plugin` 2.x). The plugin is not compatible with the installed V1 binary
+(`1.19.5`) without a separate V2 installation; in the repository the V2 CLI is installed as a dev dependency.
 
-## 2. Контекст плагіна (`ctx`)
+## 2. Plugin context (`ctx`)
 
-`ctx` — це майже клієнт OpenCode-сервера + plugin-only домени ([D] `plugin/dist/promise/plugin.d.ts`):
+`ctx` is almost an OpenCode server client + plugin-only domains ([D] `plugin/dist/promise/plugin.d.ts`):
 
 ```
 app, location, options,
@@ -36,242 +36,242 @@ integration, mcp, model, permission, plugin, provider, reference, rpc,
 session, shell, skill, storage, tool, vcs, websearch, worktree
 ```
 
-Ключове для пам'яті:
+Key points for memory:
 
-- `ctx.location.directory`, `ctx.location.project.id` — ідентифікатор проєкту (scope проєктної пам'яті) **[V]**
-- `ctx.options` — довільний об'єкт опцій плагіна з `opencode.json` (`plugins: [{ package, options }]`) **[D][V]**
-- `ctx.storage` — сховище JSON, прив'язане до плагіна (для малих службових значень) **[D]**
-- `ctx.event.subscribe({ types, signal })` — потік подій сервера **[D]**
-- `ctx.session` — сесії, історія, промпти, хуки **[D][V]**
+- `ctx.location.directory`, `ctx.location.project.id` — project identifier (project memory scope) **[V]**
+- `ctx.options` — arbitrary plugin options object from `opencode.json` (`plugins: [{ package, options }]`) **[D][V]**
+- `ctx.storage` — plugin-scoped JSON storage (for small service values) **[D]**
+- `ctx.event.subscribe({ types, signal })` — server event stream **[D]**
+- `ctx.session` — sessions, history, prompts, hooks **[D][V]**
 
-## 3. Хуки сесії — ядро системи
+## 3. Session hooks — the core of the system
 
-Реєстр: `plugin/dist/promise/session.d.ts` → `SessionHooks`.
+Registry: `plugin/dist/promise/session.d.ts` → `SessionHooks`.
 
-| Хук | Коли | Що можна змінити | Статус |
+| Hook | When | What can be changed | Status |
 | --- | --- | --- | --- |
-| `prompt` | перед прийомом промпту в inbox | `prompt.text`, `prompt.files`, `metadata`, `delivery` | [D][V] |
-| `context` | перед кожним викликом моделі в агентному циклі | `system[]`, `messages[]`, `options`, `tools` | [D][V] |
-| `compaction` | перед компакцією | `result` (можна підмінити підсумок) | [D] |
-| `generate` / `title` | транзиентні запити / генерація заголовка | те саме | [D] |
-| `experimental.idle` | сесія завершила роботу (без pending-input) | — (сигнал для фонової індексації) | [D][V] |
-| `fork` | після копіювання історії | — | [D] |
-| `model.request`, `http.request`, `http.response` | HTTP-рівень до провайдера | headers/body | [D][V] |
-| `retry` | рішення про повтор запиту | `decision` | [D] |
+| `prompt` | before the prompt is accepted into the inbox | `prompt.text`, `prompt.files`, `metadata`, `delivery` | [D][V] |
+| `context` | before each model call in the agent loop | `system[]`, `messages[]`, `options`, `tools` | [D][V] |
+| `compaction` | before compaction | `result` (the summary can be replaced) | [D] |
+| `generate` / `title` | transient requests / title generation | the same | [D] |
+| `experimental.idle` | the session finished its work (no pending input) | — (signal for background indexing) | [D][V] |
+| `fork` | after history is copied | — | [D] |
+| `model.request`, `http.request`, `http.response` | HTTP level to the provider | headers/body | [D][V] |
+| `retry` | retry decision for a request | `decision` | [D] |
 
-### 3.1 `prompt` — точка входу для WRITE/RETRIEVE **[V]**
+### 3.1 `prompt` — the entry point for WRITE/RETRIEVE **[V]**
 
 ```ts
 await ctx.session.hook("prompt", async (event) => {
   event.sessionID   // readonly
-  event.messageID   // readonly, id повідомлення
-  event.prompt.text // readonly-сесія, але mutable-значення
+  event.messageID   // readonly, message id
+  event.prompt.text // readonly session, but mutable value
   event.delivery    // "steer" | "queue"
 })
 ```
 
-Обмеження (документовані):
-- хук **не** має типізованої можливості відхилити промпт;
-- хук не запускається для synthetic/shell/compaction повідомлень і для `session.command`;
-- хук запускається **один раз на прийом**, а не перед кожним викликом моделі;
-- не всі клієнти передають через нього команду (`opencode run "/cmd ..."` надсилає сирий текст) **[V]**.
+Limitations (documented):
+- the hook does **not** have a typed way to reject the prompt;
+- the hook does not run for synthetic/shell/compaction messages or for `session.command`;
+- the hook runs **once per receipt**, not before every model call;
+- not all clients pass a command through it (`opencode run "/cmd ..."` sends raw text) **[V]**.
 
-### 3.2 `context` — точка інжекції контексту **[V]**
+### 3.2 `context` — the context injection point **[V]**
 
 ```ts
 await ctx.session.hook("context", async (event) => {
-  event.system.push({ type: "text", text: "<memory>…</memory>" }) // потрапляє в body провайдера
-  event.messages // масив повідомлень моделі; user-повідомлення має `id` = msg_…
+  event.system.push({ type: "text", text: "<memory>…</memory>" }) // lands in the provider body
+  event.messages // array of model messages; a user message has `id` = msg_…
 })
 ```
 
-Перевірено через хук `http.request`: інжектований system-part **реально потрапляє** у JSON-body
-запиту до провайдера (OpenRouter/OpenAI-compatible). **[V]**
+Verified via the `http.request` hook: the injected system part **really does land** in the JSON body
+of the request to the provider (OpenRouter/OpenAI-compatible). **[V]**
 
-Важливо: `context` спрацьовує **на кожен виклик моделі** в агентному циклі (інструменти, продовження) — без
-дедуплікації контекст буде дублюватись і з'їдати бюджет. **[V]**
+Important: `context` fires **on every model call** in the agent loop (tools, continuations) — without
+deduplication the context will be duplicated and eat the budget. **[V]**
 
-### 3.3 `experimental.idle` — сигнал фонової індексації **[V]**
+### 3.3 `experimental.idle` — background indexing signal **[V]**
 
 ```ts
 await ctx.session.hook("experimental.idle", (event) => {
   event.sessionID
-  event.background // незавершені фонові задачі (shell/subagent/code mode)
+  event.background // unfinished background tasks (shell/subagent/code mode)
 })
 ```
 
-Альтернатива (стабільніша, але загальніша): подія `session.idle` у `ctx.event.subscribe`.
+Alternative (more stable, but more general): the `session.idle` event in `ctx.event.subscribe`.
 
-## 4. Доступ до історії
+## 4. Access to history
 
-- `ctx.session.context({ sessionID })` → `SessionMessageInfo[]` — усі повідомлення сесії
-  (`user` з полем `text`, `assistant` з `content[]`, `synthetic`, `system`, `compaction` тощо). **[V]**
-- `ctx.session.list({ directory, limit, cursor, parentID, project, ... })` → сторінки сесій + `cursor.next`. **[D]**
+- `ctx.session.context({ sessionID })` → `SessionMessageInfo[]` — all session messages
+  (`user` with a `text` field, `assistant` with `content[]`, `synthetic`, `system`, `compaction`, etc.). **[V]**
+- `ctx.session.list({ directory, limit, cursor, parentID, project, ... })` → session pages + `cursor.next`. **[D]**
 - `ctx.session.get({ sessionID })` → `SessionInfo` (`id`, `parentID`, `projectID`, `title`, `time`, `location`). **[D]**
-- У `ctx.session` **немає** `message.get` (воно є в HTTP API: `GET /api/session/{id}/message/{messageID}`),
-  тому окреме повідомлення доводиться діставати через `session.context` з фільтрацією. **[D]**
-- Месages у `context`-хукі — це модельні повідомлення (`Message`), у них є `id` користувацького
-  повідомлення (`msg_…`) — придатно для дедуплікації інжекції. **[V]**
-- `messageID` у хуку `prompt` **дорівнює** `id` останнього user-повідомлення в хуку `context`
-  (перевірено: `msg_1f093ffff001NkSf08zkPGZgPA` в обох) → дедуплікація інжекції робиться без
-  додаткового стану. **[V]**
+- `ctx.session` has **no** `message.get` (it exists in the HTTP API: `GET /api/session/{id}/message/{messageID}`),
+  so a single message has to be retrieved via `session.context` with filtering. **[D]**
+- Messages in the `context` hook are model messages (`Message`); they have the `id` of the user
+  message (`msg_…`) — suitable for inject deduplication. **[V]**
+- `messageID` in the `prompt` hook **equals** the `id` of the last user message in the `context` hook
+  (verified: `msg_1f093ffff001NkSf08zkPGZgPA` in both) → inject deduplication is done without
+  additional state. **[V]**
 
-## 5. Команди
+## 5. Commands
 
-- Реєстрація: `ctx.command.transform((editor) => editor.add({ name, description, execute }))`. **[D][V]**
-- `execute({ sessionID, prompt, delivery })`; `prompt.text` — аргументи після імені команди. **[V]**
-- TUI **диспатчить** плагін-команди: введення `/memory search typescript` викликало
-  `execute` з `prompt.text === "search typescript"`. **[V]**
-- `opencode run "/memory search typescript"` **не** диспатчить плагін-команду — CLI надсилає сирий текст,
-  і його обробляє вже модель. **[V]**
-- Вкладені імена (`"memory search"`) реєстр приймає, але TUI розбиває команду за першим пробілом і
-  викликає команду `"memory"`. **[V]** → підкоманди парсимо вручну з `prompt.text`.
-- Вивід команди: `ctx.session.synthetic({ sessionID, text })` — синтетичне повідомлення, яке бачить модель. **[V]**
-- Єдиний «офіційний» HTTP-шлях запуску — `POST /api/session/{sessionID}/command` («Execute a slash command
-  callback immediately»). **[D]**
+- Registration: `ctx.command.transform((editor) => editor.add({ name, description, execute }))`. **[D][V]**
+- `execute({ sessionID, prompt, delivery })`; `prompt.text` — arguments after the command name. **[V]**
+- TUI **does dispatch** plugin commands: typing `/memory search typescript` called
+  `execute` with `prompt.text === "search typescript"`. **[V]**
+- `opencode run "/memory search typescript"` **does not** dispatch the plugin command — the CLI sends raw text,
+  and the model handles it. **[V]**
+- Nested names (`"memory search"`) are accepted by the registry, but TUI splits the command at the first space and
+  calls the `"memory"` command. **[V]** → subcommands are parsed manually from `prompt.text`.
+- Command output: `ctx.session.synthetic({ sessionID, text })` — a synthetic message that the model sees. **[V]**
+- The only "official" HTTP way to run one is `POST /api/session/{sessionID}/command` ("Execute a slash command
+  callback immediately"). **[D]**
 
-## 6. SQLite і рантайм
+## 6. SQLite and runtime
 
-- V2-сервер працює під **Bun 1.4.4** (`node` 26.3.0 у режимі сумісності) — перевірено в логах спайка. **[V]**
-- `node:sqlite` у Bun **не доступний** (`Could not resolve "node:sqlite"`), `bun:sqlite` — працює. **[V]**
-  У Node 24 `node:sqlite` працює. **[V]** → потрібен тонкий адаптер (вже є `src/db/sqlite.ts`).
-- FTS5 доступно в обох рушіях (SQLite 3.51.2). **[V]**
+- The V2 server runs on **Bun 1.4.4** (`node` 26.3.0 in compatibility mode) — verified in the spike logs. **[V]**
+- `node:sqlite` is **not available** in Bun (`Could not resolve "node:sqlite"`), `bun:sqlite` works. **[V]**
+  In Node 24 `node:sqlite` works. **[V]** → a thin adapter is needed (already exists at `src/db/sqlite.ts`).
+- FTS5 is available in both engines (SQLite 3.51.2). **[V]**
 
 ## 7. OpenRouter
 
 - API: `POST https://openrouter.ai/api/v1/chat/completions`, `Authorization: Bearer <key>`.
-- Ключ у `~/.local/share/opencode/auth.json` (`openrouter`) **не працює** напряму: `401 {"error":{"message":"User not found."}}`. **[V]**
-- Працюючий ключ OpenCode зберігає як «інтеграцію»: `ctx.integration.connection.active("openrouter")`
-  → `ctx.integration.connection.resolve(connection)` → `{ type, key }`. **[V]** (Запит із цією
-  відповіддю автентифікується; сервер відповів 429, а не 401.)
-- Безкоштовні моделі: 14 slug-ів із суфіксом `:free` (наприклад `baidu/ernie-5.5-flash-preview:free`,
+- The key in `~/.local/share/opencode/auth.json` (`openrouter`) **does not work** directly: `401 {"error":{"message":"User not found."}}`. **[V]**
+- OpenCode stores a working key as an "integration": `ctx.integration.connection.active("openrouter")`
+  → `ctx.integration.connection.resolve(connection)` → `{ type, key }`. **[V]** (A request with this
+  response authenticates; the server replied 429, not 401.)
+- Free models: 14 slugs with the `:free` suffix (for example `baidu/ernie-5.5-flash-preview:free`,
   `google/gemma-4-26b-a4b-it:free`, `nvidia/nemotron-3.5-lightning:free`). **[V]**
-- Ліміт безкоштовних моделей на акаунті розробника: **50 запитів/день**, зараз вичерпано (429
-  `free-models-per-day`). **[V]** → обов'язкова обробка 429 + режим «без пам'яті».
-- Структурований вивід: `response_format: { type: "json_schema", json_schema: { name, strict, schema } }`
-  (OpenRouter підтримує `json_schema`/`json_object`); потрібен фолбек на `json_object` + власний валідатор.
+- The free-model limit on the developer's account: **50 requests/day**, currently exhausted (429
+  `free-models-per-day`). **[V]** → 429 handling + a "no memory" mode are mandatory.
+- Structured output: `response_format: { type: "json_schema", json_schema: { name, strict, schema } }`
+  (OpenRouter supports `json_schema`/`json_object`); a fallback to `json_object` + a custom validator is needed.
 
-## 8. Події
+## 8. Events
 
-`ctx.event.subscribe({ types })` — типізований потік. Релевантні типи (з `@opencode/schema`):
+`ctx.event.subscribe({ types })` — a typed stream. Relevant types (from `@opencode/schema`):
 `session.created`, `session.updated`, `session.idle`, `session.deleted`, `session.forked`,
 `session.message.updated`, `session.message.content.updated`, `session.execution.*`, `project.updated`,
 `config.updated`, `plugin.updated`, `location.shutdown`. **[D]**
 
-## 9. Обмеження щодо залежностей
+## 9. Dependency constraints
 
-- Хост надає плагіну лише `effect` і `@opencode/plugin`; власні копії цих пакуватків у
-  `node_modules` плагіна заборонені (Bun-фільтр кидає помилку). `@opencode/plugin` у dev-залежностях
-  працює коректно — хост підміняє резолв. **[V]**
-- Інші залежності (наприклад `zod`) дозволені.
+- The host provides the plugin with only `effect` and `@opencode/plugin`; own copies of these packages in the
+  plugin's `node_modules` are forbidden (the Bun filter throws an error). `@opencode/plugin` in dev dependencies
+  works correctly — the host overrides resolution. **[V]**
+- Other dependencies (for example `zod`) are allowed.
 
-## 10. Перевірений прототип (spike)
+## 10. Verified prototype (spike)
 
-`src/index.ts` + `src/db/sqlite.ts` — мінімальний плагін, який:
+`src/index.ts` + `src/db/sqlite.ts` — a minimal plugin that:
 
-1. відкриває SQLite (FTS5) і пише факт;
-2. у хуку `prompt` логує текст промпту;
-3. у хуку `context` додає `<memory>` у system і **доводить** через `http.request`, що інжект потрапляє в body;
-4. у хуку `experimental.idle` логує завершення сесії;
-5. реєструє команду `memory` і показує, що TUI її викликає.
+1. opens SQLite (FTS5) and writes a fact;
+2. in the `prompt` hook logs the prompt text;
+3. in the `context` hook adds `<memory>` to system and **proves** via `http.request` that the inject lands in the body;
+4. in the `experimental.idle` hook logs session completion;
+5. registers the `memory` command and shows that TUI invokes it.
 
-Команда перевірки:
+Verification command:
 
 ```bash
-bun build src/index.ts --target=bun --outfile=/tmp/opencode/out.js   # ловить синтаксичні помилки
+bun build src/index.ts --target=bun --outfile=/tmp/opencode/out.js   # catches syntax errors
 cd /tmp/opencode/spike-project && opencode run "hi" --standalone
 ```
 
 ---
 
-## 11. Десктоп, TUI і «два сервери» — що фактично відбувається
+## 11. Desktop, TUI, and "two servers" — what actually happens
 
-Перевірено на машині розробника (Fedora 43, OpenCode Desktop 2.3.0 + OpenCode CLI).
+Verified on the developer's machine (Fedora 43, OpenCode Desktop 2.3.0 + OpenCode CLI).
 
-### 11.1 Процеси **[V]**
+### 11.1 Processes **[V]**
 
 ```
-/opt/OpenCode/ai.opencode                                   ← Electron- застосунок (main/renderer)
-/home/anton/.config/ai.opencode.desktop/cli/2.3.0-x64/opencode-cli serve --service
-                                                            ← PID 1321585, слухає 127.0.0.1:49374
-/home/anton/.opencode/bin/opencode                          ← CLI 1.19.5 (лінія V1), окрема програма
+/opt/OpenCode/ai.opencode                                   ← Electron app (main/renderer)
+$HOME/.config/ai.opencode.desktop/cli/2.3.0-x64/opencode-cli serve --service
+                                                            ← PID 1321585, listens on 127.0.0.1:49374
+$HOME/.opencode/bin/opencode                                ← CLI 1.19.5 (V1 line), a separate program
 ```
 
-Десктоп — це Electron-застосунок, який **сам запускає власний CLI** (`opencode-cli serve --service`)
-як приватний «sidecar». Реєстрація сервісу — `~/.config/opencode/service.json` (пароль + маршрут).
+The desktop is an Electron app that **starts its own CLI itself** (`opencode-cli serve --service`)
+as a private "sidecar". Service registration — `~/.config/opencode/service.json` (password + route).
 
-### 11.2 Спільні ресурси **[V]**
+### 11.2 Shared resources **[V]**
 
-Десктопний sidecar і CLI **використовують той самий стан**:
+The desktop sidecar and the CLI **use the same state**:
 
-| Ресурс | Шлях | Спільний? |
+| Resource | Path | Shared? |
 | --- | --- | --- |
-| База сесій/кредів | `~/.local/share/opencode/opencode.db` | ✅ (відкритий fd sidecar'а) |
-| Лог сервера | `~/.local/share/opencode/log/opencode.log` | ✅ |
-| Глобальний конфіг | `~/.config/opencode/opencode.json(c)` | ✅ |
-| Legacy auth | `~/.local/share/opencode/auth.json` | ✅ (але це V1-сховище) |
-| Кредіал-сток V2 | таблиця credentials у `opencode.db` | ✅ |
+| Sessions/credentials DB | `~/.local/share/opencode/opencode.db` | ✅ (open fd of the sidecar) |
+| Server log | `~/.local/share/opencode/log/opencode.log` | ✅ |
+| Global config | `~/.config/opencode/opencode.json(c)` | ✅ |
+| Legacy auth | `~/.local/share/opencode/auth.json` | ✅ (but this is the V1 store) |
+| V2 credential store | credentials table in `opencode.db` | ✅ |
 
-### 11.3 «Два сервери» — в чому плутанина **[V]**
+### 11.3 "Two servers" — where the confusion comes from **[V]**
 
-Насправді сервер **один**: десктопний sidecar є тим самим фоновим сервісом, до якого підключається CLI.
+In fact there is **one** server: the desktop sidecar is the same background service that the CLI connects to.
 
 ```bash
 $ opencode service status          # V2 CLI
 http://127.0.0.1:49374
 
 $ opencode api get /api/info
-{"version":"2.3.0","pid":1321585, ...}   # pid 1321585 = opencode-cli від десктопу
+{"version":"2.3.0","pid":1321585, ...}   # pid 1321585 = opencode-cli from the desktop
 ```
 
-Плутанину створює **старий CLI у терміналі**: `~/.opencode/bin/opencode` — це версія **1.19.5 (V1)**,
-зовсім інша програма (немає команд `service`/`api`, плагіни через `@opencode-ai/plugin@1.x`,
-Legacy `auth.json`). Вона не знає про V2-реєстрацію сервісу, тому піднімає власний V1-сервер
-зі своїм набором ключів — звідди й «ключі не дістати».
+The confusion is caused by the **old CLI in the terminal**: `~/.opencode/bin/opencode` is version **1.19.5 (V1)**,
+a completely different program (no `service`/`api` commands, plugins via `@opencode-ai/plugin@1.x`,
+legacy `auth.json`). It does not know about the V2 service registration, so it starts its own V1 server
+with its own set of keys — hence "the keys are unreachable".
 
-**Виправлення (зроблено 2026-11-18):**
+**Fix (done 2026-11-18):**
 
 ```bash
 bun install -g --trust @opencode/cli@2.3.2     # → ~/.bun/bin/opencode (2.3.2)
 ```
 
-`~/.bun/bin` стоїть у PATH **раніше** `~/.opencode/bin`, тому тепер:
+`~/.bun/bin` is in PATH **before** `~/.opencode/bin`, so now:
 
 ```bash
-$ which opencode      → /home/anton/.bun/bin/opencode
+$ which opencode      → $HOME/.bun/bin/opencode
 $ opencode --version  → opencode v2.3.2
-$ opencode service status → http://127.0.0.1:49374   (те саме, що в десктопі)
+$ opencode service status → http://127.0.0.1:49374   (same as in the desktop)
 ```
 
-Старий V1-бінарник залишено як запасний варіант (`~/.opencode/bin/opencode`), видалити можна окремо.
+The old V1 binary is kept as a fallback (`~/.opencode/bin/opencode`); it can be removed separately.
 
-### 11.4 Ключі **[V]**
+### 11.4 Keys **[V]**
 
-- V2 зберігає кредіали в `opencode.db` (інтеграції). Робочий ключ OpenRouter:
-  `cred_19e024767001hf16nlMhCNUVj7` («OpenRouter»), читається будь-яким сервером через
+- V2 stores credentials in `opencode.db` (integrations). The active OpenRouter connection
+  is readable by any server via
   `ctx.integration.connection.active("openrouter")` → `resolve(connection)` → `{ type, key }`.
-- У legacy `auth.json` лежить **застарілий** ключ (`sk-or-v1-…`), який дає
-  `401 {"error":{"message":"User not found."}}`. Це не проблема доступу, а просто дубль.
-  Чистка: `opencode auth list` → `opencode auth logout openrouter` (за бажанням).
+- The legacy `auth.json` contains an **outdated** key (`sk-or-v1-…`) that yields
+  `401 {"error":{"message":"User not found."}}`. This is not an access problem, just a duplicate.
+  Cleanup: `opencode auth list` → `opencode auth logout openrouter` (if desired).
 
-### 11.5 Як плагін потрапляє в десктоп **[D]**
+### 11.5 How the plugin gets into the desktop **[D]**
 
-- Десктоп завантажує GUI-частини плагінів **зі свого сервера**, а той читає плагіни з
-  `opencode.json(c)` (глобального і проєктних). TUI читає свої TUI-частини з `cli.json`.
-- Отже: **серверна частина** плагіна, вказана в глобальному `~/.config/opencode/opencode.json(c)`,
-  працює і в десктопі, і в терміналі — бо це той самий сервер.
-- **GUI-частина** (`./gui-experimental`) потрібна лише для нативного UI в десктопі.
+- The desktop loads plugin GUI parts **from its server**, and the server reads plugins from
+  `opencode.json(c)` (global and project). TUI reads its TUI parts from `cli.json`.
+- Therefore: the **server part** of the plugin, listed in the global `~/.config/opencode/opencode.json(c)`,
+  works in both the desktop and the terminal — because it is the same server.
+- The **GUI part** (`./gui-experimental`) is only needed for native UI in the desktop.
 
-### 11.6 Можливості GUI-частини (десктоп) **[D]**
+### 11.6 GUI part capabilities (desktop) **[D]**
 
-- `Panel` — вкладка в бічній панелі сесії (список/пошук пам'яті, статистика, видалення).
-- `Command` — команда в палітрі + слэш-команда (`slash: { name, arguments: true }`).
-- `Settings` — сторінка налаштувань плагіна; `MenuItem` (`session.panel`, `server.add`, `server.row`).
-- `Store.global` / `Store.session` — стан, що зберігається в БД застосунку.
-- `main(ctx)` — код у Electron main-процесі (Node-вбудовані модулі, `electron`).
-- Зв'язок GUI ↔ сервер: RPC-частина пакета (`./rpc`, `Rpc.define`) + `ctx.client.rpc(Memory)`.
-- Збірка GUI: обов'язково **один CommonJS-файл** (`dist/gui-experimental.cjs`), vite-пресет
-  `@opencode/plugin/gui/vite`; dev-залежності: `vite`, `vite-plugin-solid`, `solid-js`.
+- `Panel` — a tab in the session sidebar (memory list/search, statistics, deletion).
+- `Command` — a command in the palette + slash command (`slash: { name, arguments: true }`).
+- `Settings` — plugin settings page; `MenuItem` (`session.panel`, `server.add`, `server.row`).
+- `Store.global` / `Store.session` — state persisted in the app's DB.
+- `main(ctx)` — code in the Electron main process (Node built-in modules, `electron`).
+- GUI ↔ server communication: the package's RPC part (`./rpc`, `Rpc.define`) + `ctx.client.rpc(Memory)`.
+- GUI build: necessarily **a single CommonJS file** (`dist/gui-experimental.cjs`), vite preset
+  `@opencode/plugin/gui/vite`; dev dependencies: `vite`, `vite-plugin-solid`, `solid-js`.
 
 ```ts
 // vite.config.ts
@@ -282,81 +282,81 @@ export default defineConfig({ plugins: [gui()] })   // entry src/gui.tsx → dis
 
 ---
 
-## 12. Безкоштовні моделі: точні ліміти (перевірено 2026-11-19)
+## 12. Free models: exact limits (verified 2026-11-19)
 
 ### 12.1 OpenRouter **[V]**
 
-Офіційна таблиця (`openrouter.ai/docs/api_reference/limits`) і `GET /api/v1/key`:
+Official table (`openrouter.ai/docs/api_reference/limits`) and `GET /api/v1/key`:
 
-| Куплено кредитів (за весь час) | Запитів/хв | Запитів/день |
+| Credits purchased (lifetime) | Requests/min | Requests/day |
 | --- | --- | --- |
 | < 10 | 20 | **50** |
 | ≥ 10 | 20 | **1000** |
 
-Стан акаунта розробника (запит до `/api/v1/key`):
+Developer account state (request to `/api/v1/key`):
 
 ```json
 { "is_free_tier": false, "usage": 4.21,
   "free_model_daily_requests": { "used": 0, "limit": 50, "remaining": 50 } }
 ```
 
-Тобто 50/день — не помилка, а поточна сходинка; ліміт скидається щодня (UTC). Повідомлення
-`429 free-models-per-day` радить додати кредити, щоб відкрити 1000/день. Ключ із `auth.json`
-застарілий (`401 User not found`), робочий — інтеграція `openrouter` у `opencode.db`.
+That is, 50/day is not an error but the current tier; the limit resets daily (UTC). The message
+`429 free-models-per-day` recommends adding credits to unlock 1000/day. The key from `auth.json`
+is outdated (`401 User not found`); the working one is the `openrouter` integration in `opencode.db`.
 
 ### 12.2 Kilo Gateway **[V]**
 
 - Base URL: `https://ai-gateway.kilo.ai/api/v1` (OpenAI-compatible).
-- Безкоштовні моделі — з суфіксом `:free`; **анонімний доступ дозволений саме для них**.
-- Ліміт: **200 запитів/год на IP** (і для анонімних, і для автентифікованих) ≈ 4800/добу.
-- У каталозі гейтвею 473 моделі, з них **11 безкоштовних**, серед них:
+- Free models — with the `:free` suffix; **anonymous access is allowed specifically for them**.
+- Limit: **200 requests/hour per IP** (both anonymous and authenticated) ≈ 4800/day.
+- The gateway catalog has 473 models, of which **11 are free**, including:
   `baidu/ernie-5.5-flash-preview:free`, `nvidia/nemotron-3.5-lightning:free`,
-  `nvidia/nemotron-3.5-ultra-550b-a55b:free`, `cohere/north-mini-code:free`, `particle-ai/particle-1:free` та ін.
-- Перевірено реальним запитом: `POST /chat/completions` без ключа, модель
-  `baidu/ernie-5.5-flash-preview:free`, `response_format: json_schema` → **200 OK, 3.7 с, валідний JSON**.
-- OpenCode вже має провайдер `kilo` з цими моделями (`opencode models | grep '^kilo/.*:free'`).
+  `nvidia/nemotron-3.5-ultra-550b-a55b:free`, `cohere/north-mini-code:free`, `particle-ai/particle-1:free` and others.
+- Verified with a real request: `POST /chat/completions` without a key, model
+  `baidu/ernie-5.5-flash-preview:free`, `response_format: json_schema` → **200 OK, 3.7 s, valid JSON**.
+- OpenCode already has the `kilo` provider with these models (`opencode models | grep '^kilo/.*:free'`).
 
-### 12.3 OpenCode Console (провайдер `opencode`) **[V]**
+### 12.3 OpenCode Console (provider `opencode`) **[V]**
 
-У каталозі 48 моделей, серед них безкоштовні: `deepseek-v4.1-flash-free`, `big-pickle`,
+The catalog has 48 models, including free ones: `deepseek-v4.1-flash-free`, `big-pickle`,
 `flint-40b-free`, `iceman-free`, `longcat-2.5-free`, `mimo-v2.6-flash-free`,
-`nemotron-3.5-lightning-free`, `tidepool-alpha-free` та ін. Частина має власні денні ліміти
-(наприклад LongCat 2.5 Free — 100/день); загальний ліміт Console не публікує числом.
-Провайдер уже автентифікований у користувача.
+`nemotron-3.5-lightning-free`, `tidepool-alpha-free` and others. Some have their own daily limits
+(for example LongCat 2.5 Free — 100/day); the overall Console limit is not published as a number.
+The provider is already authenticated for the user.
 
-### 12.4 Висновок для Analyzer
+### 12.4 Conclusion for the Analyzer
 
-Найдешевший і найнадійніший шлях — **не тримати ключів у плагіні взагалі**: викликати
-`ctx.experimental.generate.text({ model: { providerID, id }, prompt })`, який використовує
-провайдерів і кредіали самого OpenCode.
+The cheapest and most reliable path is **not to keep any keys in the plugin at all**: call
+`ctx.experimental.generate.text({ model: { providerID, id }, prompt })`, which uses
+OpenCode's own providers and credentials.
 
-Перевірено на живому сервері:
+Verified on the live server:
 
-| Модель | Результат |
+| Model | Result |
 | --- | --- |
-| `kilo/baidu/ernie-5.5-flash-preview:free` | 200, 1.36 с |
-| `kilo/nvidia/nemotron-3.5-lightning:free` | 200, 1.41 с |
-| `opencode/deepseek-v4.1-flash-free` | 502 (upstream) — саме такий випадок має покривати ланцюжок |
-| `kilo/does/not-exist:free` | 404 `ModelNotFoundError` (типізована помилка) |
+| `kilo/baidu/ernie-5.5-flash-preview:free` | 200, 1.36 s |
+| `kilo/nvidia/nemotron-3.5-lightning:free` | 200, 1.41 s |
+| `opencode/deepseek-v4.1-flash-free` | 502 (upstream) — exactly the kind of case the chain should cover |
+| `kilo/does/not-exist:free` | 404 `ModelNotFoundError` (a typed error) |
 
-Обмеження `experimental.generate.text`: лише `prompt` + `model`, без system-повідомлення,
-`response_format`, температури й `max_tokens`. Тому інструкції та JSON-схема вкладаються в
-сам prompt, а відповідь валідується локально.
+Limitation of `experimental.generate.text`: only `prompt` + `model`, without a system message,
+`response_format`, temperature, or `max_tokens`. Therefore instructions and the JSON schema are embedded in
+the prompt itself, and the response is validated locally.
 
-## 13. «Крок у сесії» (Згадую) — що реально доступно
+## 13. "A step in the session" (Recalling) — what is actually available
 
-Перевірено типи та поведінку V2:
+Verified V2 types and behavior:
 
-| Спосіб | Що це дає | Обмеження |
+| Approach | What it provides | Limitation |
 | --- | --- | --- |
-| `event.system.push(...)` у хуку `context` | пам'ять доходить до моделі | **невидимо** в UI |
-| `ctx.session.synthetic({ text })` | видиме повідомлення в сесії | потрапляє в історію і в контекст моделі |
-| `session.status` | лише `idle / retry / busy` | не можна задати свій текст |
-| `ctx.session.background` | переводить активні tool-виклики у фон | не UI-крок |
-| **tool** (`ctx.tool.transform`) | звичайний крок інструмента в сесії, з `progress` | викликає модель (або команда), не автоматичний хук |
+| `event.system.push(...)` in the `context` hook | memory reaches the model | **invisible** in the UI |
+| `ctx.session.synthetic({ text })` | a visible message in the session | lands in history and in the model's context |
+| `session.status` | only `idle / retry / busy` | cannot set custom text |
+| `ctx.session.background` | moves active tool calls to the background | not a UI step |
+| **tool** (`ctx.tool.transform`) | a regular tool step in the session, with `progress` | invoked by the model (or a command), not by an automatic hook |
 
-Висновок: API для довільного «кроку думки» немає. Найближчий підтримуваний еквівалент —
-**tool**: у плагіні зареєстровано `memory_search`, який під час виконання показує
-`progress: { status: "Згадую…" }` і повертає знайдені спогади. Автоматичне підвантаження
-залишається невидимим (це найкращий UX і нуль зайвих токенів), а сам факт використання
-пам'яті видно у відповіді моделі та в `/memory` (лічильник `use_count`).
+Conclusion: there is no API for an arbitrary "thought step". The closest supported equivalent is a
+**tool**: the plugin registers `memory_search`, which during execution shows
+`progress: { status: "Recalling…" }` and returns the found memories. Automatic preloading
+remains invisible (this is the best UX and zero extra tokens), while the fact that memory was used
+is visible in the model's answer and in `/memory` (the `use_count` counter).

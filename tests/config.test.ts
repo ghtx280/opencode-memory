@@ -68,10 +68,39 @@ test("never throws on invalid values and reports warnings", () => {
   expect(warnings.length).toBeGreaterThan(0)
 })
 
+test("reads log rotation options and rejects invalid ones", () => {
+  const defaults = loadConfig({})
+  expect(defaults.logging.daily).toBe(true)
+  expect(defaults.logging.keepDays).toBe(14)
+  expect(defaults.logging.maxFileBytes).toBe(5 * 1024 * 1024)
+
+  const custom = loadConfig({ logging: { file: "/tmp/memory.log", daily: false, keepDays: 3, maxFileBytes: 1024 } })
+  expect(custom.logging.file).toBe("/tmp/memory.log")
+  expect(custom.logging.daily).toBe(false)
+  expect(custom.logging.keepDays).toBe(3)
+  expect(custom.logging.maxFileBytes).toBe(1024)
+
+  const warnings: string[] = []
+  const broken = loadConfig(
+    { logging: { daily: "yes", keepDays: -1, maxFileBytes: "big" } },
+    (message) => warnings.push(message),
+  )
+  expect(broken.logging.daily).toBe(true)
+  expect(broken.logging.keepDays).toBe(14)
+  expect(broken.logging.maxFileBytes).toBe(5 * 1024 * 1024)
+  expect(warnings.length).toBeGreaterThanOrEqual(3)
+})
+
 test("clamps ui.recallStep to supported values", () => {
   expect(loadConfig({ ui: { recallStep: "off" } }).ui.recallStep).toBe("off")
   expect(loadConfig({ ui: { recallStep: "tool" } }).ui.recallStep).toBe("tool")
   expect(loadConfig({ ui: { recallStep: "bogus" } }).ui.recallStep).toBe("tool")
+})
+
+test("reads ui.language with uk as the default", () => {
+  expect(loadConfig({}).ui.language).toBe("uk")
+  expect(loadConfig({ ui: { language: "en" } }).ui.language).toBe("en")
+  expect(loadConfig({ ui: { language: "de" } }).ui.language).toBe("uk")
 })
 
 test("forgets replaced facts by default and can keep history explicitly", () => {

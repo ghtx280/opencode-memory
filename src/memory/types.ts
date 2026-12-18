@@ -2,7 +2,7 @@ import type { Category } from "../config"
 
 export type Scope = "global" | "project"
 export type MemoryStatus = "active" | "conflicted" | "superseded" | "deleted"
-export type MemorySourceType = "conversation" | "session" | "manual" | "import"
+export type MemorySourceType = "conversation" | "assistant" | "session" | "manual" | "import"
 
 export interface MemorySource {
   readonly type: MemorySourceType
@@ -68,6 +68,9 @@ export interface MemoryFilter {
   readonly categories?: readonly Category[]
   readonly minImportance?: number
   readonly limit?: number
+  readonly offset?: number
+  /** Explicit status filter. Overrides the default live-status filter and includeSuperseded. */
+  readonly statuses?: readonly MemoryStatus[]
   readonly includeSuperseded?: boolean
 }
 

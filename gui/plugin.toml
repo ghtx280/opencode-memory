@@ -1,0 +1,8 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "opencode-memory"
+name = "OpenCode Memory"
+version = "0.1.0"
+contract = "1.21"
+entry = "init.js"
+description = "Long-term memory dashboard with statistics, analyzer health, search and settings"
+capabilities = ["server-write"]

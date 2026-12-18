@@ -22,6 +22,17 @@ Call the `memory_search` tool when:
 
 Do not call it for self-contained questions.
 
+## Saving memories
+
+Memory is saved automatically in the background; do **not** add memories manually
+during a session unless the user explicitly asks.
+
+- Before any manual add, call `memory_search` for the same key facts and skip if
+  the fact is already stored.
+- If a fact you expect is missing, tell the user and offer options: wait for the
+  background save, `/memory add`, `/memory reindex`, or check the scope.
+- Never delete or edit memories without explicit user confirmation.
+
 ## Rules
 
 - Memory can be stale: verify code facts against the repository before relying on them.

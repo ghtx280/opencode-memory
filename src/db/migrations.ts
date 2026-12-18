@@ -242,4 +242,16 @@ CREATE TABLE forgotten_terms (
 );
 `,
   },
+  {
+    version: 4,
+    name: "analyzed messages",
+    sql: `
+CREATE TABLE analyzed_messages (
+  message_id  TEXT PRIMARY KEY,
+  analyzed_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_analyzed_messages_at ON analyzed_messages(analyzed_at);
+`,
+  },
 ]

@@ -35,6 +35,7 @@ beforeEach(() => {
   db.run("DELETE FROM memories")
   db.run("DELETE FROM memory_history")
   db.run("DELETE FROM pending_writes")
+  db.run("DELETE FROM analyzed_messages")
   db.run("DELETE FROM sessions")
   db.run("DELETE FROM topics")
   db.run("DELETE FROM chunks")
@@ -121,6 +122,38 @@ test("writes facts from the analyzer through the queue", async () => {
   expect(stored).toHaveLength(1)
   expect(stored[0]?.content).toBe("User uses bun instead of npm")
   expect(stored[0]?.sourceSessionId).toBe("ses_1")
+})
+
+test("does not analyze the same prompt twice across service instances", async () => {
+  const counter = { calls: 0 }
+  const chain = fakeChain(
+    analysis({
+      write: {
+        needed: true,
+        facts: [
+          {
+            content: "User uses bun instead of npm",
+            category: "technical",
+            scope: "global",
+            importance: 4,
+            action: "add",
+            confidence: 0.9,
+          },
+        ],
+      },
+    }),
+    counter,
+  )
+  const first = serviceWith(chain)
+  await first.buildInjection({ sessionID: "ses_1", messages: messages("Use bun in this repo") })
+  await settle()
+
+  const second = serviceWith(chain)
+  await second.buildInjection({ sessionID: "ses_1", messages: messages("Use bun in this repo") })
+  await settle()
+
+  expect(counter.calls).toBe(1)
+  expect(store.search("bun")).toHaveLength(1)
 })
 
 test("does not search when the analyzer says retrieval is not needed", async () => {
@@ -253,4 +286,93 @@ test("fetches original fragments for the best excerpts", async () => {
 
   expect(block).toContain("Original fragments")
   expect(block).toContain("because Prisma types were too slow")
+})
+
+
+test("writes durable facts from the assistant answer with assistant provenance", async () => {
+  const chain = fakeChain(
+    analysis({
+      write: {
+        needed: true,
+        facts: [
+          {
+            content: "User's OS is Fedora 43",
+            category: "technical",
+            scope: "global",
+            importance: 4,
+            action: "add",
+            key: "os-version",
+            confidence: 0.9,
+          },
+        ],
+      },
+    }),
+  )
+  const service = serviceWith(chain)
+  await service.analyzeAssistantReply({
+    sessionID: "ses_1",
+    assistantMessageID: "msg_a1",
+    question: "Яка в мене ОС?",
+    answer: "У тебе Fedora 43.",
+  })
+  await settle()
+
+  const stored = store.search("Fedora")
+  expect(stored).toHaveLength(1)
+  expect(stored[0]?.sourceType).toBe("assistant")
+  expect(stored[0]?.sourceMessageId).toBe("msg_a1")
+})
+
+test("assistant analysis updates existing facts and never deletes", async () => {
+  await store.add({ scope: "global", category: "technical", content: "User's OS is Windows 10", key: "os-version" })
+  await store.add({ scope: "global", category: "technical", content: "Keep this fact", key: "keep-me" })
+  const chain = fakeChain(
+    analysis({
+      write: {
+        needed: true,
+        facts: [
+          {
+            content: "User's OS is Fedora 43",
+            category: "technical",
+            scope: "global",
+            importance: 4,
+            action: "update",
+            key: "os-version",
+            confidence: 0.9,
+          },
+          {
+            content: "Keep this fact",
+            category: "technical",
+            scope: "global",
+            importance: 4,
+            action: "delete",
+            key: "keep-me",
+            confidence: 0.9,
+          },
+        ],
+      },
+    }),
+  )
+  const service = serviceWith(chain)
+  await service.analyzeAssistantReply({
+    sessionID: "ses_1",
+    assistantMessageID: "msg_a2",
+    question: "Яка ОС?",
+    answer: "Тепер Fedora 43.",
+  })
+  await settle()
+
+  expect(store.search("Windows 10")).toHaveLength(0)
+  expect(store.search("Fedora 43")).toHaveLength(1)
+  expect(store.search("Keep this fact")).toHaveLength(1)
+})
+
+test("assistant answer is analyzed only once", async () => {
+  const counter = { calls: 0 }
+  const chain = fakeChain(analysis({}), counter)
+  const service = serviceWith(chain)
+  const input = { sessionID: "ses_1", assistantMessageID: "msg_a3", question: "q", answer: "a" }
+  await service.analyzeAssistantReply(input)
+  await service.analyzeAssistantReply(input)
+  expect(counter.calls).toBe(1)
 })

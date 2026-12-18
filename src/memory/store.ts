@@ -121,9 +121,9 @@ export interface PruneOptions {
 }
 
 export class MemoryStore {
-  private readonly dedupeThreshold: number
-  private readonly similarScanLimit: number
-  private readonly keepHistory: boolean
+  private dedupeThreshold: number
+  private similarScanLimit: number
+  private keepHistory: boolean
 
   constructor(
     private readonly db: MemoryDatabase,
@@ -134,6 +134,13 @@ export class MemoryStore {
     this.dedupeThreshold = options.dedupeThreshold ?? 0.85
     this.similarScanLimit = options.similarScanLimit ?? 500
     this.keepHistory = options.keepHistory ?? true
+  }
+
+  /** Updates runtime options after settings change in the UI. */
+  setOptions(options: Partial<Pick<MemoryStoreOptions, "keepHistory" | "dedupeThreshold" | "similarScanLimit">>): void {
+    if (options.keepHistory !== undefined) this.keepHistory = options.keepHistory
+    if (options.dedupeThreshold !== undefined) this.dedupeThreshold = options.dedupeThreshold
+    if (options.similarScanLimit !== undefined) this.similarScanLimit = options.similarScanLimit
   }
 
   get(id: number): MemoryRecord | undefined {
@@ -506,6 +513,21 @@ export class MemoryStore {
     return bestScore >= this.dedupeThreshold ? best : undefined
   }
 
+  /** True when this prompt was already analyzed, so a restart cannot analyze it twice. */
+  wasAnalyzed(messageId: string): boolean {
+    const row = this.db.get<{ message_id: string }>("SELECT message_id FROM analyzed_messages WHERE message_id = ?", messageId)
+    return row !== undefined && row !== null
+  }
+
+  /** Records a successfully analyzed prompt and drops entries older than `keepDays`. */
+  async markAnalyzed(messageId: string, keepDays = 30): Promise<void> {
+    const timestamp = this.now()
+    await this.db.tx(() => {
+      this.db.run("INSERT OR REPLACE INTO analyzed_messages (message_id, analyzed_at) VALUES (?, ?)", messageId, timestamp)
+      this.db.run("DELETE FROM analyzed_messages WHERE analyzed_at < ?", timestamp - keepDays * 86_400_000)
+    })
+  }
+
   async touch(ids: readonly number[]): Promise<void> {
     if (ids.length === 0) return
     const timestamp = this.now()
@@ -519,12 +541,20 @@ export class MemoryStore {
   list(filter: MemoryFilter = {}): MemoryRecord[] {
     const { where, params } = this.buildFilter(filter, "m")
     const limit = clamp(filter.limit ?? 50, 1, 500)
-    const sql = `SELECT m.* FROM memories m WHERE ${where} ORDER BY m.importance DESC, m.updated_at DESC LIMIT ?`
-    return this.db.all<MemoryRow>(sql, ...params, limit).map(mapRow)
+    const offset = Math.max(0, Math.trunc(filter.offset ?? 0))
+    const sql = `SELECT m.* FROM memories m WHERE ${where} ORDER BY m.importance DESC, m.updated_at DESC LIMIT ? OFFSET ?`
+    return this.db.all<MemoryRow>(sql, ...params, limit, offset).map(mapRow)
+  }
+
+  /** Counts records that match the same filter as list(). */
+  count(filter: MemoryFilter = {}): number {
+    const { where, params } = this.buildFilter(filter, "m")
+    return this.db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM memories m WHERE ${where}`, ...params)?.c ?? 0
   }
 
   search(query: string, filter: MemoryFilter = {}): SearchHit[] {
     const limit = clamp(filter.limit ?? 10, 1, 100)
+    const offset = Math.max(0, Math.trunc(filter.offset ?? 0))
     const ftsQuery = buildFtsQuery(query)
 
     if (ftsQuery) {
@@ -535,16 +565,61 @@ export class MemoryStore {
           JOIN memories m ON m.id = memories_fts.rowid
          WHERE memories_fts MATCH ? AND ${where}
          ORDER BY score ASC, m.importance DESC, m.updated_at DESC
-         LIMIT ?`
+         LIMIT ? OFFSET ?`
       try {
-        const rows = this.db.all<MemoryRow & { score: number }>(sql, ftsQuery, ...params, limit)
+        const rows = this.db.all<MemoryRow & { score: number }>(sql, ftsQuery, ...params, limit, offset)
         if (rows.length > 0) return rows.map((row) => ({ ...mapRow(row), score: row.score }))
+        const total =
+          this.db.get<{ c: number }>(
+            `SELECT COUNT(*) AS c
+               FROM memories_fts
+               JOIN memories m ON m.id = memories_fts.rowid
+              WHERE memories_fts MATCH ? AND ${where}`,
+            ftsQuery,
+            ...params,
+          )?.c ?? 0
+        // The FTS index matched rows, but this page is past the end; do not fall back to LIKE.
+        if (total > 0) return []
       } catch (error) {
         this.log.warn("FTS query failed, falling back to LIKE", { error: String(error) })
       }
     }
 
-    return this.searchLike(query, filter, limit)
+    return this.searchLike(query, filter, limit, offset)
+  }
+
+  /** Counts records that match the same query and filter as search(). */
+  countSearch(query: string, filter: MemoryFilter = {}): number {
+    const ftsQuery = buildFtsQuery(query)
+    if (ftsQuery) {
+      const { where, params } = this.buildFilter(filter, "m")
+      try {
+        const row = this.db.get<{ c: number }>(
+          `SELECT COUNT(*) AS c
+             FROM memories_fts
+             JOIN memories m ON m.id = memories_fts.rowid
+            WHERE memories_fts MATCH ? AND ${where}`,
+          ftsQuery,
+          ...params,
+        )
+        if (row && row.c > 0) return row.c
+      } catch (error) {
+        this.log.warn("FTS count failed, falling back to LIKE", { error: String(error) })
+      }
+    }
+    const trimmed = normalizeContent(query)
+    if (trimmed === "") return 0
+    const { where, params } = this.buildFilter(filter, "m")
+    const pattern = likePattern(trimmed)
+    return (
+      this.db.get<{ c: number }>(
+        `SELECT COUNT(*) AS c FROM memories m
+          WHERE ${where} AND (lower(m.content) LIKE ? ESCAPE '\\' OR lower(m.key) LIKE ? ESCAPE '\\')`,
+        ...params,
+        pattern,
+        pattern,
+      )?.c ?? 0
+    )
   }
 
   /** Distinct topic keys visible in this project, used to help the analyzer update facts. */
@@ -567,7 +642,7 @@ export class MemoryStore {
     return rows.map((row) => row.key)
   }
 
-  private searchLike(query: string, filter: MemoryFilter, limit: number): SearchHit[] {
+  private searchLike(query: string, filter: MemoryFilter, limit: number, offset: number): SearchHit[] {
     const trimmed = normalizeContent(query)
     if (trimmed === "") return []
     const { where, params } = this.buildFilter(filter, "m")
@@ -576,10 +651,10 @@ export class MemoryStore {
         FROM memories m
        WHERE ${where} AND (lower(m.content) LIKE ? ESCAPE '\\' OR lower(m.key) LIKE ? ESCAPE '\\')
        ORDER BY m.importance DESC, m.updated_at DESC
-       LIMIT ?`
+       LIMIT ? OFFSET ?`
     const pattern = likePattern(trimmed)
     return this.db
-      .all<MemoryRow & { score: number }>(sql, ...params, pattern, pattern, limit)
+      .all<MemoryRow & { score: number }>(sql, ...params, pattern, pattern, limit, offset)
       .map((row) => ({ ...mapRow(row), score: row.score }))
   }
 
@@ -653,8 +728,13 @@ export class MemoryStore {
     const clauses: string[] = []
     const params: SqlValue[] = []
 
-    const statuses = filter.includeSuperseded ? "('active','conflicted','superseded')" : "('active','conflicted')"
-    clauses.push(`${alias}.status IN ${statuses}`)
+    if (filter.statuses && filter.statuses.length > 0) {
+      clauses.push(`${alias}.status IN (${filter.statuses.map(() => "?").join(", ")})`)
+      params.push(...filter.statuses)
+    } else {
+      const statuses = filter.includeSuperseded ? "('active','conflicted','superseded')" : "('active','conflicted')"
+      clauses.push(`${alias}.status IN ${statuses}`)
+    }
 
     const scope = filter.scope ?? "both"
     if (scope === "global") {
