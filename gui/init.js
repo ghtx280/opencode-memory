@@ -1279,7 +1279,7 @@ var init_default = plugin.defineWindow((ctx) => {
   function infoRow(key, label, value, mono, clamp, help) {
     const text = formatList(value);
     const labelNode = help ? ui.row({ key: key + "-label-wrap", gap: 4, align: "start", w: 152, shrink: true }, [
-      ui.text(label, { key: key + "-label", size: 12, color: "text-weak", grow: 1, wrap: true }),
+      ui.text(label, { key: key + "-label", size: 12, color: "text-weak", wrap: true, shrink: true }),
       helpIcon(key + "-help", help)
     ]) : ui.text(label, { key: key + "-label", size: 12, color: "text-weak", w: 152, shrink: true, wrap: true });
     return ui.row({ key, gap: 12, align: "start", w: "full" }, [
@@ -1319,23 +1319,36 @@ var init_default = plugin.defineWindow((ctx) => {
       })
     ]);
   }
-  function settingSwitchRow(key, label, help, checked, onChange) {
+  function settingRow(key, label, help, control, controlW = 168) {
     return ui.row({ key, gap: 12, align: "center", justify: "between", w: "full" }, [
-      ui.row({ key: key + "-label-wrap", gap: 4, align: "center", grow: 1, minW: 0 }, [
-        ui.text(label, { key: key + "-label", size: 12, color: "text-base", wrap: true, grow: 1, minW: 0 }),
-        helpIcon(key + "-help", help)
+      ui.row({ key: key + "-label-area", gap: 5, align: "center", grow: 1, minW: 0, shrink: true }, [
+        ui.text(label, { key: key + "-label", size: 12, color: "text-base", wrap: true, shrink: true }),
+        help ? helpIcon(key + "-help", help) : null
       ]),
-      ui.switch({ key: key + "-switch", checked, onChange })
+      ui.row({ key: key + "-control", w: controlW, shrink: true, align: "center", justify: "end" }, [control])
     ]);
   }
+  function settingSwitchRow(key, label, help, checked, onChange) {
+    return settingRow(key, label, help, ui.switch({ key: key + "-switch", checked, onChange }));
+  }
   function settingSelectRow(key, label, help, value, options, onChange) {
-    return ui.row({ key, gap: 12, align: "center", justify: "between", w: "full" }, [
-      ui.row({ key: key + "-label-wrap", gap: 4, align: "center", grow: 1, minW: 0 }, [
-        ui.text(label, { key: key + "-label", size: 12, color: "text-base", wrap: true, grow: 1, minW: 0 }),
-        helpIcon(key + "-help", help)
-      ]),
-      ui.select({ key: key + "-select", value, options, onChange, w: 150, shrink: true })
-    ]);
+    return settingRow(key, label, help, ui.select({ key: key + "-select", value, options, onChange, w: 168 }));
+  }
+  function settingInfoRow(key, label, value, opts) {
+    const text = formatList(value);
+    return settingRow(key, label, opts && opts.help ? opts.help : "", ui.text(text, {
+      key: key + "-value",
+      size: 12,
+      color: "text-base",
+      mono: !!(opts && opts.mono),
+      wrap: false,
+      noWrap: true,
+      truncate: true,
+      w: 168,
+      textAlign: "end",
+      selectable: true,
+      help: text
+    }));
   }
   function numberSelectOptions(currentValue, choices) {
     const current = typeof currentValue === "number" && Number.isFinite(currentValue) ? currentValue : null;
@@ -1857,39 +1870,41 @@ var init_default = plugin.defineWindow((ctx) => {
       ui.box({ key: "settings-two-cols", cols: 2, gap: 12, w: "full" }, [
         card("settings-main", [
           sectionLabel("settings-main-title", t("settingsMain")),
-          infoRow("settings-enabled", t("settingsEnabled"), formatBool(data.plugin.enabled)),
-          infoRow("settings-recall", t("settingsRecall"), recallLabel(uiCfg.recallStep), false, false, t("helpRecallSetting")),
+          settingInfoRow("settings-enabled", t("settingsEnabled"), formatBool(data.plugin.enabled)),
+          settingInfoRow("settings-recall", t("settingsRecall"), recallLabel(uiCfg.recallStep), {
+            help: t("helpRecallSetting")
+          }),
           settingSwitchRow("settings-scope-global", t("settingsScopeGlobal"), t("helpScopeGlobalSetting"), !!cfg.scopes?.global, view.Handler((event) => update({ scopes: { global: !!event.checked } }))),
           settingSwitchRow("settings-scope-project", t("settingsScopeProject"), t("helpScopeProjectSetting"), !!cfg.scopes?.project, view.Handler((event) => update({ scopes: { project: !!event.checked } }))),
-          infoRow("settings-project-id", t("settingsProjectId"), data.plugin.projectId ?? "—", true, true),
-          infoRow("settings-dir", t("settingsDir"), data.plugin.directory, true),
-          infoRow("settings-db", t("settingsDb"), data.plugin.databasePath, true, true)
+          settingInfoRow("settings-project-id", t("settingsProjectId"), data.plugin.projectId ?? "—", { mono: true }),
+          settingInfoRow("settings-dir", t("settingsDir"), data.plugin.directory, { mono: true }),
+          settingInfoRow("settings-db", t("settingsDb"), data.plugin.databasePath, { mono: true })
         ]),
         card("settings-context", [
           sectionLabel("settings-context-title", t("settingsContext")),
           settingSelectRow("settings-budget", t("settingsBudget"), t("helpBudget"), String(context.budgetTokens ?? ""), numberSelectOptions(context.budgetTokens, [1000, 2000, 4000, 8000]), view.Handler((event) => update({ context: { budgetTokens: Number(event.value) } }))),
           settingSelectRow("settings-max-results", t("settingsMaxResults"), t("helpMaxResults"), String(context.maxResults ?? ""), numberSelectOptions(context.maxResults, [4, 8, 12, 20]), view.Handler((event) => update({ context: { maxResults: Number(event.value) } }))),
-          infoRow("settings-share-memory", t("settingsShareMemory"), shares.memory),
-          infoRow("settings-share-knowledge", t("settingsShareKnowledge"), shares.knowledge),
-          infoRow("settings-share-originals", t("settingsShareOriginals"), shares.originals)
+          settingInfoRow("settings-share-memory", t("settingsShareMemory"), shares.memory),
+          settingInfoRow("settings-share-knowledge", t("settingsShareKnowledge"), shares.knowledge),
+          settingInfoRow("settings-share-originals", t("settingsShareOriginals"), shares.originals)
         ]),
         card("settings-indexing", [
           sectionLabel("settings-indexing-title", t("settingsIndexing")),
           settingSwitchRow("settings-index-enabled", t("settingsIndexEnabled"), t("helpIndexingEnabled"), !!indexing.enabled, view.Handler((event) => update({ indexing: { enabled: !!event.checked } }))),
-          infoRow("settings-chunk-chars", t("settingsChunkChars"), indexing.chunkChars),
-          infoRow("settings-max-messages", t("settingsMaxMessages"), indexing.maxMessagesPerSession),
+          settingInfoRow("settings-chunk-chars", t("settingsChunkChars"), indexing.chunkChars),
+          settingInfoRow("settings-max-messages", t("settingsMaxMessages"), indexing.maxMessagesPerSession),
           settingSelectRow("settings-batch-size", t("settingsBatchSize"), t("helpBatchSize"), String(indexing.batchSize ?? ""), numberSelectOptions(indexing.batchSize, [1, 4, 8, 16]), view.Handler((event) => update({ indexing: { batchSize: Number(event.value) } }))),
           settingSelectRow("settings-max-batches", t("settingsMaxBatches"), t("helpMaxBatches"), String(indexing.maxBatchesPerRun ?? ""), numberSelectOptions(indexing.maxBatchesPerRun, [1, 2, 4, 8]), view.Handler((event) => update({ indexing: { maxBatchesPerRun: Number(event.value) } }))),
-          infoRow("settings-min-messages", t("settingsMinMessages"), indexing.minMessages),
-          infoRow("settings-max-message-chars", t("settingsMaxMessageChars"), indexing.maxCharsPerMessage),
+          settingInfoRow("settings-min-messages", t("settingsMinMessages"), indexing.minMessages),
+          settingInfoRow("settings-max-message-chars", t("settingsMaxMessageChars"), indexing.maxCharsPerMessage),
           settingSwitchRow("settings-fetch-originals", t("settingsFetchOriginals"), t("helpFetchOriginals"), !!indexing.fetchOriginals, view.Handler((event) => update({ indexing: { fetchOriginals: !!event.checked } }))),
-          infoRow("settings-original-chars", t("settingsOriginalChars"), indexing.originalChars)
+          settingInfoRow("settings-original-chars", t("settingsOriginalChars"), indexing.originalChars)
         ]),
         card("settings-quality", [
           sectionLabel("settings-quality-title", t("settingsQuality")),
           settingSwitchRow("settings-autosave", t("settingsAutosave"), t("helpAutoSave"), !!quality.autoSave, view.Handler((event) => update({ quality: { autoSave: !!event.checked } }))),
           settingSelectRow("settings-min-importance", t("settingsMinImportance"), t("helpMinImportance"), String(quality.minImportance ?? ""), numberSelectOptions(quality.minImportance, [1, 2, 3, 4, 5]), view.Handler((event) => update({ quality: { minImportance: Number(event.value) } }))),
-          infoRow("settings-dedupe", t("settingsDedupe"), quality.dedupeThreshold),
+          settingInfoRow("settings-dedupe", t("settingsDedupe"), quality.dedupeThreshold),
           settingSwitchRow("settings-keep-history", t("settingsKeepHistory"), t("helpKeepHistory"), !!quality.keepHistory, view.Handler((event) => update({ quality: { keepHistory: !!event.checked } }))),
           settingSelectRow("settings-prune-days", t("settingsPruneDays"), t("helpPruneDays"), String(quality.pruneAfterDays ?? ""), numberSelectOptions(quality.pruneAfterDays, [30, 60, 90, 180, 365]), view.Handler((event) => update({ quality: { pruneAfterDays: Number(event.value) } }))),
           settingSelectRow("settings-prune-importance", t("settingsPruneImportance"), t("helpPruneImportance"), String(quality.pruneMaxImportance ?? ""), numberSelectOptions(quality.pruneMaxImportance, [1, 2, 3, 4, 5]), view.Handler((event) => update({ quality: { pruneMaxImportance: Number(event.value) } }))),
@@ -1900,8 +1915,8 @@ var init_default = plugin.defineWindow((ctx) => {
         card("settings-privacy", [
           sectionLabel("settings-privacy-title", t("settingsPrivacy")),
           settingSwitchRow("settings-privacy-redact", t("settingsPrivacyRedact"), t("helpRedact"), !!privacy.redact, view.Handler((event) => update({ privacy: { redact: !!event.checked } }))),
-          infoRow("settings-privacy-sessions", t("settingsPrivacySessions"), formatList(privacy.excludedSessions), true),
-          infoRow("settings-privacy-categories", t("settingsPrivacyCategories"), formatList(privacy.excludedCategories)),
+          settingInfoRow("settings-privacy-sessions", t("settingsPrivacySessions"), formatList(privacy.excludedSessions), { mono: true }),
+          settingInfoRow("settings-privacy-categories", t("settingsPrivacyCategories"), formatList(privacy.excludedCategories)),
           ui.text(t("settingsNote"), {
             key: "settings-privacy-note",
             size: 11,
@@ -1911,11 +1926,11 @@ var init_default = plugin.defineWindow((ctx) => {
         ]),
         card("settings-logging", [
           sectionLabel("settings-logging-title", t("settingsLogging")),
-          infoRow("settings-log-level", t("settingsLogLevel"), cfg.logging?.level ?? "—"),
-          infoRow("settings-log-file", t("settingsLogFile"), cfg.logging?.file ?? t("none"), true, true),
-          infoRow("settings-log-daily", t("settingsLogDaily"), formatBool(cfg.logging?.daily)),
-          infoRow("settings-log-keep", t("settingsLogKeep"), cfg.logging?.keepDays ?? 0),
-          infoRow("settings-log-max-bytes", t("settingsLogMaxBytes"), formatBytes(Number(cfg.logging?.maxFileBytes ?? 0)))
+          settingInfoRow("settings-log-level", t("settingsLogLevel"), cfg.logging?.level ?? "—"),
+          settingInfoRow("settings-log-file", t("settingsLogFile"), cfg.logging?.file ?? t("none"), { mono: true }),
+          settingInfoRow("settings-log-daily", t("settingsLogDaily"), formatBool(cfg.logging?.daily)),
+          settingInfoRow("settings-log-keep", t("settingsLogKeep"), cfg.logging?.keepDays ?? 0),
+          settingInfoRow("settings-log-max-bytes", t("settingsLogMaxBytes"), formatBytes(Number(cfg.logging?.maxFileBytes ?? 0)))
         ])
       ]),
       card("settings-categories", [
