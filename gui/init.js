@@ -1195,42 +1195,18 @@ var init_default = plugin.defineWindow((ctx) => {
       loadMemories(text, memoriesState.scope, memoriesState.status, 0);
     });
   });
-  function helpIcon(key, text) {
-    return ui.row({
-      key,
-      w: 16,
-      h: 16,
-      radius: 8,
-      fill: "surface-2",
-      border: "border-weak",
-      align: "center",
-      justify: "center",
-      shrink: true,
-      cursor: "default",
-      label: "?",
-      help: text,
-      helpSide: "top"
-    }, [ui.text("?", { key: key + "-mark", size: 10, weight: "semibold", color: "text-weak" })]);
-  }
-  function labelWithHelp(key, label, help, opts) {
-    return ui.row({ key, gap: 4, align: "center", wrap: true, minW: 0 }, [
-      ui.text(label, {
-        key: key + "-text",
-        size: opts && opts.size !== undefined ? opts.size : 11,
-        color: opts && opts.color ? opts.color : "text-weak",
-        weight: opts && opts.weight ? opts.weight : "regular",
-        wrap: true
-      }),
-      helpIcon(key + "-help", help)
-    ]);
+  function helpProps(help) {
+    return help ? { help, helpSide: "top" } : {};
   }
   function sectionLabel(key, text, help) {
-    if (!help)
-      return ui.text(text, { key, size: 12, weight: "semibold", color: "text-weak", tracking: 0.4 });
-    return ui.row({ key: key + "-row", gap: 5, align: "center", wrap: true, w: "full" }, [
-      ui.text(text, { key, size: 12, weight: "semibold", color: "text-weak", tracking: 0.4 }),
-      helpIcon(key + "-help", help)
-    ]);
+    return ui.text(text, {
+      key,
+      size: 12,
+      weight: "semibold",
+      color: "text-weak",
+      tracking: 0.4,
+      ...helpProps(help)
+    });
   }
   function cardDescription(key, text) {
     return ui.text(text, { key, size: 11, color: "text-weaker", wrap: true, lineHeight: 16 });
@@ -1278,10 +1254,15 @@ var init_default = plugin.defineWindow((ctx) => {
   }
   function infoRow(key, label, value, mono, clamp, help) {
     const text = formatList(value);
-    const labelNode = help ? ui.row({ key: key + "-label-wrap", gap: 4, align: "start", w: 152, shrink: true }, [
-      ui.text(label, { key: key + "-label", size: 12, color: "text-weak", wrap: true, shrink: true }),
-      helpIcon(key + "-help", help)
-    ]) : ui.text(label, { key: key + "-label", size: 12, color: "text-weak", w: 152, shrink: true, wrap: true });
+    const labelNode = ui.text(label, {
+      key: key + "-label",
+      size: 12,
+      color: "text-weak",
+      w: 152,
+      shrink: true,
+      wrap: true,
+      ...helpProps(help)
+    });
     return ui.row({ key, gap: 12, align: "start", w: "full" }, [
       labelNode,
       ui.text(text, {
@@ -1302,13 +1283,13 @@ var init_default = plugin.defineWindow((ctx) => {
   }
   function metricTile(key, label, value, help) {
     return ui.col({ key, fill: "surface-2", radius: 8, pad: 10, gap: 3, minW: 0 }, [
-      help ? labelWithHelp(key + "-label-wrap", label, help, { size: 11, color: "text-weak" }) : ui.text(label, { key: key + "-label", size: 11, color: "text-weak", wrap: true }),
+      ui.text(label, { key: key + "-label", size: 11, color: "text-weak", wrap: true, ...helpProps(help) }),
       ui.text(value, { key: key + "-value", size: 14, weight: "medium", color: "text-strong", wrap: true })
     ]);
   }
   function statCard(key, label, value, help) {
     return ui.col({ key, fill: "surface-1", border: "border-weak", radius: 10, pad: 12, gap: 4, minW: 0 }, [
-      help ? labelWithHelp(key + "-label-wrap", label, help, { size: 11, color: "text-weak" }) : ui.text(label, { key: key + "-label", size: 11, color: "text-weak", wrap: true }),
+      ui.text(label, { key: key + "-label", size: 11, color: "text-weak", wrap: true, ...helpProps(help) }),
       ui.metric({
         key: key + "-value",
         value: Number.isFinite(value) ? value : 0,
@@ -1319,13 +1300,17 @@ var init_default = plugin.defineWindow((ctx) => {
       })
     ]);
   }
-  function settingRow(key, label, help, control, controlW = 168) {
+  function settingRow(key, label, help, control) {
     return ui.row({ key, gap: 12, align: "center", justify: "between", w: "full" }, [
-      ui.row({ key: key + "-label-area", gap: 5, align: "center", grow: 1, minW: 0, shrink: true }, [
-        ui.text(label, { key: key + "-label", size: 12, color: "text-base", wrap: true, shrink: true }),
-        help ? helpIcon(key + "-help", help) : null
-      ]),
-      ui.row({ key: key + "-control", w: controlW, shrink: true, align: "center", justify: "end" }, [control])
+      ui.text(label, {
+        key: key + "-label",
+        size: 12,
+        color: "text-base",
+        wrap: true,
+        shrink: true,
+        ...helpProps(help)
+      }),
+      ui.row({ key: key + "-control", shrink: true, align: "center", justify: "end" }, [control])
     ]);
   }
   function settingSwitchRow(key, label, help, checked, onChange) {
@@ -1344,10 +1329,10 @@ var init_default = plugin.defineWindow((ctx) => {
       wrap: false,
       noWrap: true,
       truncate: true,
-      w: 168,
+      maxW: 260,
       textAlign: "end",
       selectable: true,
-      help: text
+      ...helpProps(text)
     }));
   }
   function numberSelectOptions(currentValue, choices) {
